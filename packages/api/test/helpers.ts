@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { strToU8, zipSync } from "fflate";
 import { HubClient } from "../src/hub/client.js";
-import type { HubEnvelope, HubEta, HubPlan } from "../src/hub/types.js";
+import type { HubEnvelope, HubEta, HubPlan, HubVehiclePosition } from "../src/hub/types.js";
 
 export const fixture = <T>(name: string): T => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8")) as T;
 export const data = <T>(name: string): T => fixture<HubEnvelope<T>>(name).data;
@@ -126,6 +126,36 @@ export const ETAS: HubEta[] = [
   eta("[6SZUY][KJTOU]A-U:9999:0:1:0800", "281263", 5, "08:20", "1-999"),
 ];
 
+const pos = (vehicle: string, agency: string, trip: string, route: string, stop: string, ageS: number, speed: number | null = 30): HubVehiclePosition => ({
+  vehicle_id: vehicle,
+  agency_id: agency,
+  trip_id: trip,
+  pattern_id: null,
+  route_id: null,
+  route_short_name: route,
+  direction_id: "0",
+  stop_id: stop,
+  latitude: 41.2,
+  longitude: -8.6,
+  bearing: 90,
+  speed,
+  current_status: null,
+  operational_date: 20261207,
+  created_at: NOW - ageS * 1000,
+  received_at: NOW,
+});
+
+/** Live positions at NOW. */
+export const POSITIONS: HubVehiclePosition[] = [
+  pos("[KJTOU]1-205", "KJTOU", "[6SZUY][KJTOU]A-U:5001:0:1:0755", "5001", "prg:mat:200", 20),
+  // prg:mai:518 is a known pole, but UT2 has no hub record of it: pole yes, hubStopId null.
+  pos("[1H6XC]13613", "1H6XC", "[FR6KW][1H6XC]4200:7001:0:2:0800", "7001", "prg:mai:518", 5),
+  // Same fleet number as UT1's 1-205, and a second vehicle on the same 7001 trip.
+  pos("[1H6XC]1-205", "1H6XC", "[FR6KW][1H6XC]4200:7001:0:2:0800", "7001", "prg:mai:518", 8, null),
+  // A trip the timetable does not have, at a pole the hub does not know.
+  pos("[KJTOU]1-999", "KJTOU", "[6SZUY][KJTOU]A-U:9999:0:1:0800", "5001", "prg:xxx:1", 40),
+];
+
 const HTML_404 = "<!DOCTYPE html><html><head><title>GO | 404 Not Found</title></head></html>";
 
 const ROUTES: Record<string, string> = {
@@ -151,6 +181,7 @@ export function fixtureHub(extra: Record<string, unknown> = {}): { hub: HubClien
     if (path in extra) return json(extra[path]);
     if (path === "/53JAZ/plans") return json(PLANS);
     if (path === "/53JAZ/eta") return json(ETAS);
+    if (path === "/53JAZ/vehicles/positions") return json(POSITIONS);
     const file = ROUTES[path];
     if (!file) return new Response(HTML_404, { status: 404, headers: { "content-type": "text/html" } });
     return new Response(readFileSync(new URL(`./fixtures/${file}`, import.meta.url)), { headers: { "content-type": "application/json" } });

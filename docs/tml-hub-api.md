@@ -68,7 +68,7 @@ Line short names (`5001`, …) are unique across all UNIR lots, so a bare line n
 | ✅ `/53JAZ/eta/by-trip/{tripId}` | `Eta[]` for the remaining stops of one trip | |
 | ✅ `/53JAZ/eta` | every ETA (about 7.7k rows, 1.3 MB) | **What we use**: one snapshot (cached 10 s) shows each trip's whole sequence of ETAs, which is needed to spot flat predictions. |
 | `/53JAZ/eta/gtfs`, `/gtfs.pb` | GTFS-RT TripUpdates (JSON / protobuf) | |
-| ✅ `/53JAZ/vehicles/positions` | `VehiclePosition[]` (about 300 live) | `vehicle_id, agency_id, latitude, longitude, bearing, speed, route_short_name, route_id, pattern_id, trip_id, direction_id, stop_id (legacy prg: form), shape_id, created_at, received_at, operational_date`. `current_status` and `license_plate` are null. Fixes are up to about 75 s old. |
+| ✅ `/53JAZ/vehicles/positions` | `VehiclePosition[]` (about 300 live) | `vehicle_id, agency_id, latitude, longitude, bearing, speed, route_short_name, route_id, pattern_id, trip_id, direction_id, stop_id (legacy prg: form), shape_id, created_at, received_at, operational_date`. `current_status` and `license_plate` are null. Fixes are up to about 90 s old; a few are a second or two in the future (clock skew). See "Vehicle positions" below. |
 | `/53JAZ/vehicles/positions/gtfs`, `/gtfs.pb` | GTFS-RT VehiclePositions | What pt-transit-delays reads. |
 | ✅ `/53JAZ/vehicles/metadata` | `[]` | Empty for UNIR, so there is no fleet info (accessibility, model). |
 
@@ -114,12 +114,24 @@ Two hub sources looked usable for timetables, and each has a problem:
 
 - **ETAs name another lot's stop record.** About 10% of ETAs (564 of 5,448) give the `stop_id` of another lot's record of the same pole. For example, UT2 trips at Estádio do Dragão name UT1's `356504`, which no UT2 pattern contains. So ETAs are matched on **(trip ID, stop sequence)**, and only when the ETA's stop and the scheduled stop resolve to the same pole.
 - **Flat predictions.** On about 2% of trips the prediction stops increasing: from some stop on, every later stop gets the identical `eta_at`. In one case 70 stops all read +460 s, which made a bus 50 minutes down the route look 35 minutes early. Any run of 3 or more consecutive stops with an identical `eta_at` is discarded, and those departures show the timetable time.
-- **Large delays are real data.** Trips 40–65 minutes late had vehicles reporting fresh positions (10–50 s old) while running them. We show what the hub reports.
+- **Large delays are plausible.** Trips 40–65 minutes late had vehicles reporting fresh positions (10–50 s old) while running them, and delays that long can happen on these routes. We show what the hub reports.
+
+## Vehicle positions (checked 2026-12-07)
+
+On the evening of 2026-12-07 there were 181–195 positions. These facts held:
+- **`vehicle_id` is `[agency]fleet`**. Its prefix equalled `agency_id` for 195 of 195 positions, and so did the agency in `trip_id`. ETAs give the bare fleet number, so an ETA's vehicle is qualified with the agency of its trip ID. Fleet numbers repeat across lots.
+- **`speed` is km/h**: 0–105, median 32 (32 nulls).
+- **`operational_date`** (`YYYYMMDD`) is the trip's service date, also after midnight.
+- **`stop_id` trails the bus.** It is the legacy `prg:` code, but not the next stop: against the stop the ETAs give as next, it was 1 stop behind in 35 of 68 samples, 2 behind in 27, and sometimes far ahead (+3 to +24). Trip progress has to come from the ETAs.
+- **Stop records**: (`agency_id`, `stop_id`) found a hub stop for 193 of 195 positions. The 2 misses were UT3: `prg:mai:4` exists only as another lot's record, and `prg:vcd:954` is unknown to the hub.
+- **Several buses can report one trip** (2 trips had 2 vehicles each).
+- **The ETA's vehicle is often still on its previous trip.** Of 370 trips with ETAs, 274 had a vehicle with a position, and only 189 of those were reporting that same trip.
+- **Positions for lines the hub does not list.** UT3's 3535 had 2 buses and a timetable but no record in `/network/lines`.
 
 ## Implications for the MCP
 
 1. **Static data**: load stops and lines once, cache them for about 1 h, and search in memory (accent-insensitive). Fetch patterns lazily per ID and cache them for about 1 h.
 2. **A full departure board** merges two sources: scheduled calls from the per-lot plans at the pole, and live ETAs from `/eta`, joined on trip ID and stop sequence with the same-pole check. ETA alone misses every bus that is not on the road yet.
 3. **Delay** = `eta_at` minus the scheduled time for the same trip ID and stop sequence.
-4. **Vehicle positions** give a legacy stop ID and an `agency_id`. Map the pair (agency, legacy ID) to a hub stop: it is unique. The legacy ID alone is not.
+4. **Vehicle positions** give a legacy stop ID and an `agency_id`. The legacy ID is the pole code, so the pole is an exact lookup. The pair (agency, legacy ID) gives the lot's hub stop record, uniquely; the legacy ID alone does not.
 5. **Trip planning** has to be ours, because MOTIS has no Porto timetables. Direct trips come from patterns that serve both stops in order; transfers come later.

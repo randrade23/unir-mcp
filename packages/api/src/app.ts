@@ -6,10 +6,11 @@ import { AppError, badRequest } from "./lib/errors.js";
 import { isTime, lisbonNow, resolveDate } from "./lib/time.js";
 import { dateToInt, DepartureService } from "./services/departures.js";
 import { GtfsStore } from "./services/gtfs.js";
+import { LiveService } from "./services/live.js";
 import { LineService } from "./services/lines.js";
 import { resolveStopId } from "./services/network-index.js";
 import { NetworkService } from "./services/network.js";
-import { EtaStore } from "./services/realtime.js";
+import { EtaStore, VehicleStore } from "./services/realtime.js";
 import { stopDirections } from "./services/stop-directions.js";
 
 export interface AppDeps {
@@ -42,7 +43,9 @@ export function createApp(deps: AppDeps = {}) {
   const network = new NetworkService(hub);
   const gtfs = new GtfsStore(hub, async () => (await network.get()).lotByAgency);
   const lines = new LineService(network, gtfs);
-  const departures = new DepartureService(network, gtfs, new EtaStore(hub));
+  const etas = new EtaStore(hub);
+  const departures = new DepartureService(network, gtfs, etas);
+  const live = new LiveService(network, gtfs, etas, new VehicleStore(hub));
   const now = deps.now ?? Date.now;
   const today = () => dateToInt(lisbonNow(now()).date);
 
@@ -118,6 +121,21 @@ export function createApp(deps: AppDeps = {}) {
     async (c) => {
       const q = c.req.valid("query");
       return c.json(await departures.board(c.req.param("stop"), date(q.date, now()), { after: q.after, line: q.line, limit: q.limit, now: now() }));
+    },
+  );
+
+  // ---- trips & vehicles ----
+
+  app.get("/trips/:tripId", zValidator("query", z.object({ date: z.string().optional() }), validationHook), async (c) => {
+    return c.json(await live.trip(c.req.param("tripId"), date(c.req.valid("query").date, now()), now()));
+  });
+
+  app.get(
+    "/vehicles",
+    zValidator("query", z.object({ line: z.string().optional(), vehicleId: z.string().optional() }), validationHook),
+    async (c) => {
+      const q = c.req.valid("query");
+      return c.json(await live.vehicles({ line: q.line, vehicleId: q.vehicleId }, now()));
     },
   );
 

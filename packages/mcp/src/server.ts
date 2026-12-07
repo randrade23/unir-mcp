@@ -134,5 +134,40 @@ export function createServer(api: ApiClient): McpServer {
     (a) => run(() => api.get(`/lines/${encodeURIComponent(a.line)}/schedule`, { date: a.date, direction: a.direction, stop: a.stop })),
   );
 
+  server.registerTool(
+    "get_trip",
+    {
+      title: "One UNIR bus trip, stop by stop",
+      description:
+        "One trip (a single run of a line) from first to last stop: per stop the scheduled time and, while the bus is on the road, the " +
+        "live ETA, delay and status (passed / next / upcoming; status is null without live data). Also the buses reporting this trip " +
+        "(position, speed in km/h, fix age) and the bus the ETAs assign to it. Take tripId from get_departures or get_vehicles. A trip " +
+        "that runs past midnight belongs to the service date it started on; asking for the next day finds it when that is unambiguous.",
+      inputSchema: {
+        tripId: z.string().describe('Trip id as given by get_departures or get_vehicles, e.g. "[6SZUY][KJTOU]A-U:5001:0:1:0755".'),
+        date: z.string().optional().describe(DATE_DESC),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    (a) => run(() => api.get(`/trips/${encodeURIComponent(a.tripId)}`, { date: a.date })),
+  );
+
+  server.registerTool(
+    "get_vehicles",
+    {
+      title: "UNIR buses on the road now",
+      description:
+        "Live buses of one line, or one bus by vehicle id: position, bearing, speed (km/h), fix time and age, trip, headsign, the stop the " +
+        "bus last reported (it trails the bus: not its next stop) and the next stop with scheduled time, ETA and delay. Empty when no bus " +
+        "of the line is on the road. Give line or vehicleId.",
+      inputSchema: {
+        line: z.string().optional().describe(LINE_DESC),
+        vehicleId: z.string().optional().describe('Vehicle id, e.g. "[KJTOU]1-205" or the bare fleet number "1-205" if only one lot uses it.'),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    (a) => run(() => api.get("/vehicles", { line: a.line, vehicleId: a.vehicleId })),
+  );
+
   return server;
 }

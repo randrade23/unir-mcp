@@ -68,14 +68,17 @@ Stops are identified by id, never by name. Names are only searched by `find_stop
 | `get_line` | A line's directions and the ordered stops for each, with whether it runs on a date and how many trips. |
 | `get_departures` | Next buses at a stop, from every lot serving it: timetable merged with live ETAs (delay, vehicle). Trips ending at the stop are counted as arrivals, not listed. |
 | `get_line_schedule` | A line's timetable for a day, per direction, from the first stop or a given stop. |
+| `get_trip` | One trip stop by stop: scheduled time, live ETA and delay, status (passed / next / upcoming, from the ETAs), and the buses on it. |
+| `get_vehicles` | Live buses of a line, or one bus: position, speed (km/h), fix age, trip, the stop it last reported and its next stop with ETA and delay. |
 
-More tools are planned in [docs/plan.md](docs/plan.md): trip, vehicles, trip planning and alerts.
+More tools are planned in [docs/plan.md](docs/plan.md): trip planning and alerts.
 
 ## Data sources
 
 - **Stops and lines**: the hub's network JSON.
 - **Timetables**: each lot's **active plan GTFS** from `/53JAZ/plans`. The hub's pattern JSON and merged GTFS are both wrong for UT3 ([details](docs/tml-hub-api.md#timetables-checked-2026-12-07)). These feeds are about 17.5 MB in all, downloaded at most every 6 h.
 - **Live ETAs**: the hub's `/eta`, read at most every 10 s. They are checked before use: an ETA must name the same pole, and flat predictions are discarded.
+- **Live positions**: the hub's `/vehicles/positions`, read at most every 10 s. Nothing older is served.
 
 ## REST API
 
@@ -86,6 +89,8 @@ GET /lines?query=&municipality=&limit=
 GET /lines/:line?date=
 GET /stops/:stop/departures?date=&after=HH:mm&line=&limit=
 GET /lines/:line/schedule?date=&direction=0|1&stop=
+GET /trips/:tripId?date=         (qualified id, e.g. [6SZUY][KJTOU]A-U:5001:0:1:0755)
+GET /vehicles?line=&vehicleId=   (one of them is required)
 ```
 
 Errors look like `{error:{code,message,details}}`.

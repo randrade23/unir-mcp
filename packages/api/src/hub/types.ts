@@ -123,6 +123,30 @@ export interface HubEta {
   eta_at: number; // epoch ms
 }
 
+export interface HubVehiclePosition {
+  vehicle_id: string; // agency-prefixed, e.g. "[KJTOU]1-205"
+  agency_id: string;
+  trip_id: string | null; // qualified, e.g. "[6SZUY][KJTOU]A-U:5001:0:1:0755"
+  pattern_id: string | null;
+  route_id: string | null;
+  route_short_name: string | null;
+  direction_id: string | null;
+  /**
+   * Legacy pole code ("prg:mat:229"). current_status is always null, but this is NOT the stop the bus is heading to:
+   * live, it was 1 stop behind the next stop with an ETA in 35/68 samples and 2 behind in 27 (2026-12-07).
+   */
+  stop_id: string | null;
+  latitude: number;
+  longitude: number;
+  bearing: number | null;
+  /** km/h in this JSON feed (0–105 observed), unlike GTFS-RT's m/s. Null when unknown. */
+  speed: number | null;
+  current_status: string | null;
+  operational_date: number; // YYYYMMDD service date
+  created_at: number; // epoch ms of the fix
+  received_at: number;
+}
+
 export interface HubGeocodeResult {
   id?: string;
   name: string;
