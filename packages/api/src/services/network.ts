@@ -1,0 +1,185 @@
+import { type HubClient } from "../hub/client.js";
+import type { HubAgency, HubGeocodeResult, HubLine, HubStop } from "../hub/types.js";
+import { Cached } from "../lib/cache.js";
+import { badRequest, notFound } from "../lib/errors.js";
+import { haversineMeters, parseLatLon } from "../lib/geo.js";
+import { cmp, cmpLineNumber, normalize, scoreText } from "../lib/text.js";
+import { buildNetworkIndex, type Line, type NetworkIndex, type Stop } from "./network-index.js";
+
+const NETWORK_TTL_MS = 60 * 60 * 1000;
+
+export interface StopHit extends Stop {
+  distanceM?: number;
+}
+
+export interface Place {
+  name: string;
+  area: string | null;
+  latitude: number;
+  longitude: number;
+  source: "coordinates" | "geocoder";
+}
+
+export interface StopSearch {
+  query?: string;
+  municipality?: string;
+  near?: string;
+  radiusM?: number;
+  limit?: number;
+}
+
+export interface LineSearch {
+  query?: string;
+  municipality?: string;
+  limit?: number;
+}
+
+/** Loads and caches the static network (agencies, stops, lines) and answers searches over it. */
+export class NetworkService {
+  private readonly index: Cached<NetworkIndex>;
+
+  constructor(private readonly hub: HubClient) {
+    this.index = new Cached(() => this.loadIndex(), NETWORK_TTL_MS);
+  }
+
+  get(): Promise<NetworkIndex> {
+    return this.index.get();
+  }
+
+  private async loadIndex(): Promise<NetworkIndex> {
+    const [agencies, stops, lines] = await Promise.all([
+      this.hub.org<HubAgency[]>("/agencies"),
+      this.hub.org<HubStop[]>("/network/stops"),
+      this.hub.org<HubLine[]>("/network/lines"),
+    ]);
+    const index = buildNetworkIndex(agencies, stops, lines);
+    for (const w of index.warnings) console.warn(`[network] ${w}`);
+    return index;
+  }
+
+  async searchStops(p: StopSearch): Promise<{ place?: Place; otherPlaces?: Place[]; stops: StopHit[]; truncated: boolean }> {
+    const index = await this.get();
+    const query = p.query?.trim() || undefined;
+    if (!query && !p.near) throw badRequest("MISSING_QUERY", "Pass a query (stop name or id), near (\"lat,lon\" or a place), or both.");
+    const limit = p.limit ?? 10;
+    const radiusM = p.radiusM ?? 500;
+
+    let candidates: StopHit[] = index.stops;
+    const muni = p.municipality ? matchMunicipality(index, p.municipality) : undefined;
+    if (muni) candidates = candidates.filter((s) => s.municipality === muni);
+
+    let place: Place | undefined;
+    let otherPlaces: Place[] | undefined;
+    if (p.near) {
+      const located = await this.locate(p.near, index);
+      place = located.place;
+      otherPlaces = located.others.length ? located.others : undefined;
+      const { latitude, longitude } = place;
+      candidates = candidates
+        .map((s) => ({ ...s, distanceM: Math.round(haversineMeters(latitude, longitude, s.latitude, s.longitude)) }))
+        .filter((s) => s.distanceM <= radiusM);
+    }
+
+    let ranked: { s: StopHit; score: number }[];
+    if (query) {
+      const q = normalize(query);
+      ranked = candidates.map((s) => ({ s, score: scoreStop(s, q) })).filter((x) => x.score > 0);
+    } else {
+      ranked = candidates.map((s) => ({ s, score: 0 }));
+    }
+    ranked.sort((a, b) => b.score - a.score || (a.s.distanceM ?? 0) - (b.s.distanceM ?? 0) || cmp(a.s.id, b.s.id));
+    return { place, otherPlaces, stops: ranked.slice(0, limit).map((x) => x.s), truncated: ranked.length > limit };
+  }
+
+  async searchLines(p: LineSearch): Promise<{ lines: Line[]; truncated: boolean }> {
+    const index = await this.get();
+    const query = p.query?.trim() || undefined;
+    const limit = p.limit ?? 20;
+    let candidates = index.lines;
+    if (p.municipality) {
+      const muni = matchMunicipality(index, p.municipality);
+      candidates = candidates.filter((l) => l.municipalities.includes(muni));
+    }
+    if (!query) {
+      if (!p.municipality) throw badRequest("MISSING_QUERY", "Pass a query (line number, name or place) and/or a municipality.");
+      return { lines: candidates.slice(0, limit), truncated: candidates.length > limit };
+    }
+    const q = normalize(query);
+    const ranked = candidates
+      .map((l) => ({ l, score: scoreLine(l, q) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score || cmpLineNumber(a.l.id, b.l.id) || cmp(a.l.hubLineId, b.l.hubLineId));
+    return { lines: ranked.slice(0, limit).map((x) => x.l), truncated: ranked.length > limit };
+  }
+
+  /** "lat,lon" is used as is; anything else goes to the hub geocoder, restricted to the UNIR area. */
+  private async locate(near: string, index: NetworkIndex): Promise<{ place: Place; others: Place[] }> {
+    const coords = parseLatLon(near);
+    if (coords) {
+      return { place: { name: near.trim(), area: null, latitude: coords.lat, longitude: coords.lon, source: "coordinates" }, others: [] };
+    }
+    const box = networkBox(index);
+    const qs = new URLSearchParams({ text: near.trim(), numResults: "20", place: `${box.centerLat},${box.centerLon}`, placeBias: "5" });
+    const results = await this.hub.get<HubGeocodeResult[]>(`/motis/geocode?${qs}`);
+    const inArea = results
+      .filter((r) => r.lat >= box.minLat && r.lat <= box.maxLat && r.lon >= box.minLon && r.lon <= box.maxLon)
+      .map(
+        (r): Place => ({
+          name: r.name,
+          area: r.areas?.find((a) => a.default)?.name ?? null,
+          latitude: r.lat,
+          longitude: r.lon,
+          source: "geocoder",
+        }),
+      );
+    const [first, ...rest] = inArea;
+    if (!first) throw notFound("PLACE_NOT_FOUND", `No place called "${near}" was found in the UNIR area. Try another name or pass "lat,lon".`);
+    return { place: first, others: rest.slice(0, 4) };
+  }
+}
+
+/** Exact (accent/case-insensitive) municipality match; 400 listing the known ones otherwise. */
+function matchMunicipality(index: NetworkIndex, input: string): string {
+  const q = normalize(input);
+  const m = index.municipalities.find((x) => normalize(x) === q);
+  if (!m) throw badRequest("UNKNOWN_MUNICIPALITY", `"${input}" is not a municipality served by UNIR.`, { municipalities: index.municipalities });
+  return m;
+}
+
+/** Name first; then the name together with locality/parish/municipality ("igreja lavra"); exact ids win. */
+export function scoreStop(s: Stop, q: string): number {
+  if (q === normalize(s.id) || s.lots.some((l) => l.hubStopId === q)) return 200;
+  const byName = scoreText(s.name, q);
+  if (byName) return byName;
+  const context = [s.name, s.locality, s.parish, s.municipality].filter(Boolean).join(" ");
+  const byContext = scoreText(context, q);
+  return byContext >= 60 ? 40 : 0;
+}
+
+/** Number first, then the line's name, then the places it serves. */
+export function scoreLine(l: Line, q: string): number {
+  if (q === l.id) return 200;
+  if (/^\d+$/.test(q)) return l.id.startsWith(q) ? 150 : 0;
+  const byName = scoreText(l.name, q);
+  const byPlace = Math.max(0, ...[...l.localities, ...l.municipalities].map((p) => scoreText(p, q)));
+  return Math.max(byName, Math.round(byPlace * 0.7));
+}
+
+function networkBox(index: NetworkIndex) {
+  let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+  for (const s of index.stops) {
+    minLat = Math.min(minLat, s.latitude);
+    maxLat = Math.max(maxLat, s.latitude);
+    minLon = Math.min(minLon, s.longitude);
+    maxLon = Math.max(maxLon, s.longitude);
+  }
+  const pad = 0.02; // about 2 km
+  return {
+    minLat: minLat - pad,
+    maxLat: maxLat + pad,
+    minLon: minLon - pad,
+    maxLon: maxLon + pad,
+    centerLat: +((minLat + maxLat) / 2).toFixed(4),
+    centerLon: +((minLon + maxLon) / 2).toFixed(4),
+  };
+}
