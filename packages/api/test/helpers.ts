@@ -93,6 +93,15 @@ export const PLAN_FILES: Record<string, Record<string, string>> = {
  * - 9101 to Cruz de Pau (prg:mat:229), change to 9102 to Sete Bicas (prg:mat:857), walk 233 m to Parque do
  *   Carriçal (prg:mat:864), take 9103: 08:00 -> 09:40, and an hour-later copy 08:30 -> 10:10.
  * - A last 9101 at 23:00, whose only onward bus is the next morning's.
+ * On Thursday 2026-12-10 only (service B), an evening with backups, from Cruz to Castêlo da Maia:
+ * - 9201 direct, quick: 18:43 -> 18:50, and 19:08 -> 19:15. The best options. The 18:43 starts at Usf Dunas
+ *   (prg:mat:507, 141 m away) at 18:41: one waits for it at Cruz rather than walking there to leave earlier. It
+ *   calls at Vilar do Senhor at 18:46, where a backup could change onto it: no backup, as it is the same late bus.
+ * - 9202 leaves earlier but is slower: 18:35 -> 18:58, or change at Vilar do Senhor (prg:mat:200) to 9204: -> 18:52.
+ *   Hidden by the 18:43, which leaves later and arrives earlier, but worth taking if that one runs late. It too calls
+ *   at Usf Dunas first (18:33), where nobody should be sent to catch it.
+ * - 9205 leaves even earlier and is slower still, 18:33 -> 18:59: still before the 19:08 gets there, so a backup too.
+ * - 9203 leaves earliest and arrives last, 18:31 -> 19:30: waiting for the 19:08 gets there first, so it is no backup.
  */
 const stopTimes = (trip: string, calls: [string, string][]) => calls.map(([hhmm, stop], i) => [trip, `${hhmm}:00`, `${hhmm}:00`, stop, String(i + 1), ""]);
 PLAN_FILES.PLANR = {
@@ -100,9 +109,13 @@ PLAN_FILES.PLANR = {
     ["service_id", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "start_date", "end_date"],
     ["W", "1", "1", "1", "1", "1", "0", "0", "20261201", "20261231"],
   ]),
+  "calendar_dates.txt": csv([
+    ["service_id", "date", "exception_type"],
+    ["B", "20261210", "1"],
+  ]),
   "routes.txt": csv([
     ["route_id", "route_short_name", "route_long_name"],
-    ...["9101", "9102", "9103", "9104"].map((l) => [`ln:${l}`, l, `Test ${l}`]),
+    ...["9101", "9102", "9103", "9104", "9201", "9202", "9203", "9204", "9205"].map((l) => [`ln:${l}`, l, `Test ${l}`]),
   ]),
   "trips.txt": csv([
     ["route_id", "service_id", "trip_id", "trip_headsign", "trip_short_name", "direction_id", "shape_id", "pattern_id"],
@@ -114,6 +127,12 @@ PLAN_FILES.PLANR = {
     ["ln:9103", "W", "W:9103:0910", "Castêlo da Maia", "9103", "0", "p9103", "p9103"],
     ["ln:9103", "W", "W:9103:0940", "Castêlo da Maia", "9103", "0", "p9103", "p9103"],
     ["ln:9104", "W", "W:9104:0750", "Castêlo da Maia", "9104", "0", "p9104", "p9104"],
+    ["ln:9201", "B", "B:9201:1843", "Castêlo da Maia", "9201", "0", "p9201", "p9201"],
+    ["ln:9201", "B", "B:9201:1908", "Castêlo da Maia", "9201", "0", "p9201", "p9201"],
+    ["ln:9202", "B", "B:9202:1835", "Castêlo da Maia", "9202", "0", "p9202", "p9202"],
+    ["ln:9203", "B", "B:9203:1831", "Castêlo da Maia", "9203", "0", "p9203", "p9203"],
+    ["ln:9204", "B", "B:9204:1844", "Castêlo da Maia", "9204", "0", "p9204", "p9204"],
+    ["ln:9205", "B", "B:9205:1833", "Castêlo da Maia", "9205", "0", "p9205", "p9205"],
   ]),
   "stop_times.txt": csv([
     ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence", "shape_dist_traveled"],
@@ -125,6 +144,12 @@ PLAN_FILES.PLANR = {
     ...stopTimes("W:9103:0910", [["09:10", "prg:mat:864"], ["09:40", "prg:mai:518"]]),
     ...stopTimes("W:9103:0940", [["09:40", "prg:mat:864"], ["10:10", "prg:mai:518"]]),
     ...stopTimes("W:9104:0750", [["07:50", "prg:mat:111"], ["08:30", "prg:mat:200"], ["10:30", "prg:mai:518"]]),
+    ...stopTimes("B:9201:1843", [["18:41", "prg:mat:507"], ["18:43", "prg:mat:111"], ["18:46", "prg:mat:200"], ["18:50", "prg:mai:518"]]),
+    ...stopTimes("B:9201:1908", [["19:08", "prg:mat:111"], ["19:15", "prg:mai:518"]]),
+    ...stopTimes("B:9202:1835", [["18:33", "prg:mat:507"], ["18:35", "prg:mat:111"], ["18:40", "prg:mat:200"], ["18:58", "prg:mai:518"]]),
+    ...stopTimes("B:9203:1831", [["18:31", "prg:mat:111"], ["19:30", "prg:mai:518"]]),
+    ...stopTimes("B:9204:1844", [["18:44", "prg:mat:200"], ["18:52", "prg:mai:518"]]),
+    ...stopTimes("B:9205:1833", [["18:33", "prg:mat:111"], ["18:59", "prg:mai:518"]]),
   ]),
 };
 

@@ -18,6 +18,8 @@ export interface Place {
   latitude: number;
   longitude: number;
   source: "coordinates" | "geocoder";
+  /** Geocoded, but no answer had every word of the query (in its name or area): the place may be the wrong one. */
+  partialMatch?: true;
 }
 
 export interface StopSearch {
@@ -132,9 +134,12 @@ export class NetworkService {
           source: "geocoder",
         }),
       );
-    const [first, ...rest] = inArea;
+    const q = normalize(near);
+    const ranked = inArea.map((p, i) => ({ p, i, fit: placeFit(p, q) })).sort((a, b) => b.fit - a.fit || a.i - b.i);
+    const [first, ...rest] = ranked;
     if (!first) throw notFound("PLACE_NOT_FOUND", `No place called "${near}" was found in the UNIR area. Try another name or pass "lat,lon".`);
-    return { place: first, others: rest.slice(0, 4) };
+    const place = first.fit > 0 ? first.p : { ...first.p, partialMatch: true as const };
+    return { place, others: rest.slice(0, 4).map((x) => x.p) };
   }
 }
 
@@ -163,6 +168,25 @@ export function scoreLine(l: Line, q: string): number {
   const byName = scoreText(l.name, q);
   const byPlace = Math.max(0, ...[...l.localities, ...l.municipalities].map((p) => scoreText(p, q)));
   return Math.max(byName, Math.round(byPlace * 0.7));
+}
+
+/**
+ * How well a geocoded place accounts for the query, to re-rank the geocoder's fuzzy answers (higher is better):
+ * 0 when some query word is in neither the name nor the area; otherwise a place whose area is only partly named
+ * scores lower than one whose area is named whole. "Estação de Rio Tinto" -> "Praça da Estação" (area Rio Tinto) beats
+ * "Estação de serviço" (area Fonte Boa e Rio Tinto, two words the query never said). Ties keep the geocoder's order.
+ */
+export function placeFit(p: Place, q: string): number {
+  const words = q.split(" ").filter(Boolean);
+  if (!words.length) return 0;
+  const name = normalize(p.name).split(" ");
+  const area = p.area ? normalize(p.area).split(" ") : [];
+  const has = (ws: string[], w: string) => ws.some((x) => x.startsWith(w));
+  const fromArea = words.filter((w) => !has(name, w));
+  if (!fromArea.every((w) => has(area, w))) return 0;
+  if (!fromArea.length) return 100;
+  const unnamed = area.filter((a) => !words.some((w) => a.startsWith(w))).length;
+  return 99 - Math.min(unnamed, 98);
 }
 
 function networkBox(index: NetworkIndex) {
