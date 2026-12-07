@@ -156,3 +156,21 @@ export interface HubGeocodeResult {
   category?: string;
   areas?: { name: string; adminLevel: number; default?: boolean }[];
 }
+
+/** `/{org}/alerts`. Shape taken from Carris Metropolitana's feed: UNIR publishes none yet. */
+export interface HubAlert {
+  _id: string;
+  agency_id: string;
+  title: string;
+  description: string;
+  cause: string; // GTFS-RT cause, e.g. "CONSTRUCTION"
+  effect: string; // GTFS-RT effect, e.g. "DETOUR"
+  active_period_start_date: number; // epoch ms
+  active_period_end_date: number | null; // epoch ms
+  info_url: string | null;
+  image_url: string | null;
+  municipality_ids: string[];
+  /** lines: parent = hub line id. stops: parent = hub stop id, children = hub line ids. agency: parent = agency id. */
+  reference_type: "lines" | "stops" | "agency";
+  references: { parent_id: string; child_ids: string[] }[];
+}

@@ -4,12 +4,14 @@ import { z } from "zod";
 import { HubApiError, HubClient } from "./hub/client.js";
 import { AppError, badRequest } from "./lib/errors.js";
 import { isTime, lisbonNow, resolveDate } from "./lib/time.js";
+import { AlertService } from "./services/alerts.js";
 import { dateToInt, DepartureService } from "./services/departures.js";
 import { GtfsStore } from "./services/gtfs.js";
 import { LiveService } from "./services/live.js";
 import { LineService } from "./services/lines.js";
 import { resolveStopId } from "./services/network-index.js";
 import { NetworkService } from "./services/network.js";
+import { PlannerService } from "./services/planner.js";
 import { EtaStore, VehicleStore } from "./services/realtime.js";
 import { stopDirections } from "./services/stop-directions.js";
 
@@ -46,6 +48,8 @@ export function createApp(deps: AppDeps = {}) {
   const etas = new EtaStore(hub);
   const departures = new DepartureService(network, gtfs, etas);
   const live = new LiveService(network, gtfs, etas, new VehicleStore(hub));
+  const planner = new PlannerService(network, gtfs, etas);
+  const alerts = new AlertService(hub, network);
   const now = deps.now ?? Date.now;
   const today = () => dateToInt(lisbonNow(now()).date);
 
@@ -173,6 +177,45 @@ export function createApp(deps: AppDeps = {}) {
 
   app.get("/lines/:line", zValidator("query", z.object({ date: z.string().optional() }), validationHook), async (c) => {
     return c.json(await lines.detail(c.req.param("line"), date(c.req.valid("query").date, now())));
+  });
+
+  // ---- trip planning & alerts ----
+
+  app.get(
+    "/plan",
+    zValidator(
+      "query",
+      z.object({
+        from: z.string().min(1),
+        to: z.string().min(1),
+        date: z.string().optional(),
+        after: timeParam,
+        maxTransfers: z.coerce.number().int().min(0).max(3).optional(),
+        maxWalk: z.coerce.number().int().min(0).max(2000).optional(),
+        limit: z.coerce.number().int().min(1).max(10).optional(),
+      }),
+      validationHook,
+    ),
+    async (c) => {
+      const q = c.req.valid("query");
+      return c.json(
+        await planner.plan({
+          from: q.from,
+          to: q.to,
+          date: date(q.date, now()),
+          after: q.after,
+          maxTransfers: q.maxTransfers,
+          maxWalkM: q.maxWalk,
+          limit: q.limit,
+          now: now(),
+        }),
+      );
+    },
+  );
+
+  app.get("/alerts", zValidator("query", z.object({ line: z.string().optional(), stop: z.string().optional() }), validationHook), async (c) => {
+    const q = c.req.valid("query");
+    return c.json(await alerts.list({ line: q.line, stop: q.stop, now: now() }));
   });
 
   return app;
