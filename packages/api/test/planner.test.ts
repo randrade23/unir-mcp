@@ -71,7 +71,7 @@ describe("GET /plan", () => {
   });
 
   it("walks from coordinates to the first stop", async () => {
-    const { body } = await plan("from=41.2540,-8.7068&to=prg:mai:518&after=07:55");
+    const { body } = await plan("from=41.2540,-8.7068&to=prg:mai:518&date=2026-12-08&after=07:55");
     expect(body.from).toMatchObject({ type: "place", source: "coordinates" });
     const first = body.itineraries[0];
     expect(first.legs[0]).toMatchObject({ mode: "walk", to: { stopId: "prg:mat:111" } });
@@ -79,15 +79,51 @@ describe("GET /plan", () => {
     expect(first.leaveTime < "08:00").toBe(true);
   });
 
-  it("flags a change that live times put at risk", async () => {
-    // 9101 08:00 is 6 min late at Cruz de Pau (hub stop 281263, seq 3): due 08:46, the 9102 leaves 08:45.
-    const { body } = await plan("from=prg:mat:111&to=prg:mai:518&after=08:00", {
-      "/53JAZ/eta": [eta(T("W:9101:0800"), "281263", 3, "08:46", "3-100")],
+  describe("with live times", () => {
+    // 9101 08:00 at Cruz (hub 744605), Vilar do Senhor (923365) and Cruz de Pau (281263), seq 1-3.
+    const late = (times: [number, string, string][]) => ({ "/53JAZ/eta": times.map(([seq, stop, hhmm]) => eta(T("W:9101:0800"), stop, seq, hhmm, "3-100")) });
+
+    it("boards a late bus the timetable says has gone", async () => {
+      const etas = late([[1, "744605", "08:05"], [2, "923365", "08:15"], [3, "281263", "08:43"]]);
+      const { body } = await plan("from=prg:mat:111&to=prg:mai:518&after=08:03", etas);
+      expect(body.realtime).toEqual({ applied: true, liveTrips: 1 });
+      const first = body.itineraries[0];
+      expect([first.leaveTime, first.arriveTime, first.buses]).toEqual(["08:05", "09:40", 3]);
+      expect(first.legs[0]).toMatchObject({
+        tripId: T("W:9101:0800"),
+        departureTime: "08:00",
+        arrivalTime: "08:40",
+        realtime: { estimatedDepartureTime: "08:05", departureDelayMinutes: 5, estimatedArrivalTime: "08:43", arrivalDelayMinutes: 3 },
+      });
+      expect(first.legs[1]).toMatchObject({ tripId: T("W:9102:0845"), realtime: null });
+      // By the timetable alone, the first bus is the 08:30.
+      const scheduled = await plan("from=prg:mat:111&to=prg:mai:518&after=08:03");
+      expect(scheduled.body.realtime).toEqual({ applied: true, liveTrips: 0 });
+      expect(scheduled.body.itineraries[0].leaveTime).toBe("08:30");
     });
-    const it = body.itineraries.find((i: Json) => i.leaveTime === "08:00");
-    expect(body.realtimeAvailable).toBe(true);
-    expect(it.legs[0].realtime).toMatchObject({ estimatedArrivalTime: "08:46", arrivalDelayMinutes: 6, estimatedDepartureTime: null });
-    expect(it.legs[1].connectionAtRisk).toEqual({ marginMinutes: -3 });
+
+    it("replaces a change the delay breaks", async () => {
+      // 6 min late at Cruz de Pau (08:46): the 08:45 9102 is gone. By the timetable, 08:00 -> 09:40 via that change.
+      const etas = late([[1, "744605", "08:00"], [2, "923365", "08:16"], [3, "281263", "08:46"]]);
+      const { body } = await plan("from=prg:mat:111&to=prg:mai:518&after=08:00", etas);
+      expect(body.itineraries.map((i: Json) => [i.leaveTime, i.arriveTime, i.buses])).toEqual([
+        ["08:00", "10:30", 2],
+        ["08:30", "10:10", 3],
+      ]);
+      expect(legsOf(body.itineraries[0])).toEqual(["9101@prg:mat:111>prg:mat:200 08:00-08:10", "9104@prg:mat:200>prg:mai:518 08:30-10:30"]);
+      expect(body.itineraries[0].legs[0].realtime).toMatchObject({ estimatedArrivalTime: "08:16", arrivalDelayMinutes: 6 });
+      expect(body.itineraries.flatMap((i: Json) => i.legs.map((l: Json) => l.tripId))).not.toContain(T("W:9102:0845"));
+    });
+
+    it("never boards a bus at a stop it has passed, and ignores live data for a start in the past", async () => {
+      // The 08:00 has an ETA only for Cruz de Pau: it is past Cruz already.
+      const etas = late([[3, "281263", "08:41"]]);
+      const { body } = await plan("from=prg:mat:111&to=prg:mai:518&after=08:00", etas);
+      expect(body.itineraries[0].leaveTime).toBe("08:30");
+      const past = await plan("from=prg:mat:111&to=prg:mai:518&after=07:30", etas);
+      expect(past.body.realtime).toEqual({ applied: false, liveTrips: 0 });
+      expect(past.body.itineraries[1]).toMatchObject({ leaveTime: "08:00", arriveTime: "09:40" });
+    });
   });
 
   it("offers walking when the ends are close, and rejects the same stop twice", async () => {

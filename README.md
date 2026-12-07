@@ -71,7 +71,7 @@ Stops are identified by id, never by name. Names are only searched by `find_stop
 | `get_line_schedule` | A line's timetable for a day, per direction, from the first stop or a given stop. |
 | `get_trip` | One trip stop by stop: scheduled time, live ETA and delay, status (passed / next / upcoming, from the ETAs), and the buses on it. |
 | `get_vehicles` | Live buses of a line, or one bus: position, speed (km/h), fix age, trip, the stop it last reported and its next stop with ETA and delay. |
-| `plan_trip` | A to B on UNIR buses, **with changes** (up to 2 by default, across lots), from stop ids, `lat,lon` or places. Returns the options no other beats on leaving later, arriving earlier and changing less, with walk and bus legs. For today, live delays are added and tight changes are flagged. |
+| `plan_trip` | A to B on UNIR buses, **with changes** (up to 2 by default, across lots), from stop ids, `lat,lon` or places. Returns the options no other beats on leaving later, arriving earlier and changing less, with walk and bus legs. From now on, the search uses the live times of buses on the road. |
 | `get_alerts` | Current and upcoming service alerts, by line or by stop, mapped to line numbers and stop ids. UNIR publishes none yet. |
 
 ## Trip planning
@@ -82,7 +82,7 @@ Stops are identified by id, never by name. Names are only searched by `find_stop
 - **Changes**: at the same stop, or by walking to another stop within 400 m (straight line). A change takes at least 2 minutes plus the walk, and never waits more than 90 minutes for the next bus.
 - **Walking**: 1.2 m/s over 1.3 times the straight-line distance. From and to a place, stops within `maxWalk` (default 800 m, straight line) count. When the ends are within that distance, walking all the way is also offered.
 - **Options**: searches leaving from `after`, then again just after each departure found, for up to 4 hours. It keeps the options that no other beats on all three of leaving later, arriving earlier and fewer buses.
-- **Live data** (today only): each bus leg gets the live departure and arrival estimates when the bus is on the road. A change whose live times leave less than the change time is flagged `connectionAtRisk`. The search itself uses the timetable.
+- **Live data**: when the search starts now or later (up to 10 minutes earlier counts as now; it then starts at now), buses on the road run at their live ETAs in the search itself. A late bus the timetable says has gone can still be caught, and a change a delay breaks is replaced by one that works. Stops a bus has passed can't be boarded. Buses not yet on the road keep the timetable: no delay is guessed for them. Bus legs show both the scheduled and the estimated times; itinerary times are the estimates.
 - Only UNIR buses: no Metro, STCP or CP. An agent can combine this with the CP tools itself.
 
 ## Data sources

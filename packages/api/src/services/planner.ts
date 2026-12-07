@@ -6,7 +6,7 @@ import { dateToInt, type TimetableInfo } from "./departures.js";
 import { coverage, type GtfsStore, type GtfsTrip, runsOn, type Timetable } from "./gtfs.js";
 import { LEGACY_STOP_RE, type NetworkIndex, resolveStopId, type Stop } from "./network-index.js";
 import type { NetworkService, Place } from "./network.js";
-import { type EtaSnapshot, etaKey, type EtaStore } from "./realtime.js";
+import type { EtaSnapshot, EtaStore } from "./realtime.js";
 
 /**
  * Trip planning on UNIR buses, with changes, by RAPTOR (Delling, Pajor, Werneck, "Round-Based Public Transit
@@ -45,6 +45,8 @@ export const PLANNER_DEFAULTS: PlannerOptions = {
 };
 
 const MAX_SEARCHES = 10;
+/** Live times are used when the search starts no earlier than this before now. */
+const LIVE_GRACE_S = 10 * 60;
 /** Options must leave within this long after `after`. */
 const HORIZON_S = 4 * 3600;
 
@@ -57,8 +59,12 @@ const walkSeconds = (straightM: number, o: PlannerOptions) => Math.round((straig
 export interface RTrip {
   trip: GtfsTrip;
   serviceDate: string;
-  /** Epoch seconds at each route position (= index in trip.stopTimes). */
+  /** Epoch seconds at each route position (= index in trip.stopTimes): what the search uses. */
   times: number[];
+  /** Set when `times` carry live estimates: the timetable's times. */
+  scheduled?: number[];
+  /** With `scheduled`: the first position with an estimate. Earlier ones are already passed and can't be boarded. */
+  liveFrom?: number;
 }
 
 export interface Route {
@@ -117,24 +123,111 @@ export function buildRoutingNetwork(t: Timetable, index: NetworkIndex, date: str
   }
   const routes: Route[] = [];
   for (const key of [...groups.keys()].sort(cmp)) {
-    const trips = groups.get(key)!.sort((a, b) => a.times[0]! - b.times[0]! || cmp(a.trip.id, b.trip.id) || cmp(a.serviceDate, b.serviceDate));
     const stops = key.split(">").map((s) => stopIndex.get(s)!);
-    const subs: RTrip[][] = [];
-    for (const r of trips) {
-      const fits = subs.find((sub) => {
-        const last = sub[sub.length - 1]!;
-        return r.times.every((x, i) => x >= last.times[i]!);
-      });
-      if (fits) fits.push(r);
-      else subs.push([r]);
-    }
-    for (const sub of subs) routes.push({ stops, trips: sub });
+    for (const sub of splitFifo(groups.get(key)!)) routes.push({ stops, trips: sub });
+  }
+  return { stopIds, stopIndex, routes, stopRoutes: stopRoutesOf(stopIds.length, routes), footpaths: buildFootpaths(stopIds, index, o) };
+}
+
+/** Orders trips of one stop sequence and splits them into groups where no trip overtakes another. Deterministic. */
+function splitFifo(trips: RTrip[]): RTrip[][] {
+  const sorted = [...trips].sort((a, b) => a.times[0]! - b.times[0]! || cmp(a.trip.id, b.trip.id) || cmp(a.serviceDate, b.serviceDate));
+  const subs: RTrip[][] = [];
+  for (const r of sorted) {
+    const fits = subs.find((sub) => {
+      const last = sub[sub.length - 1]!;
+      return r.times.every((x, i) => x >= last.times[i]!);
+    });
+    if (fits) fits.push(r);
+    else subs.push([r]);
+  }
+  return subs;
+}
+
+function stopRoutesOf(nStops: number, routes: Route[]): [number, number][][] {
+  const out: [number, number][][] = Array.from({ length: nStops }, () => []);
+  routes.forEach((r, ri) => r.stops.forEach((s, pos) => out[s]!.push([ri, pos])));
+  return out;
+}
+
+const tripInstances = new WeakMap<RoutingNetwork, Map<string, [number, number][]>>();
+
+/**
+ * The network with live times for the trips that have reliable ETAs (buses on the road), for one query.
+ * - An ETA is used only at the position with its stop sequence, and only if it names the same pole.
+ * - The ETA belongs to the instance (service date) of the trip whose scheduled time there is nearest (copies are 24 h apart).
+ * - Positions before the first ETA are passed: set to before `now`, so nobody boards there.
+ * - A position between ETAs without one keeps the last known delay. Times never decrease along the trip.
+ * - Buses not on the road keep the timetable: no delay is guessed for them.
+ * Routes whose trips now overtake each other are split again, as when the network was built.
+ */
+export function withLiveTimes(net: RoutingNetwork, snap: EtaSnapshot, index: NetworkIndex, nowS: number): { net: RoutingNetwork; liveTrips: number } {
+  let instances = tripInstances.get(net);
+  if (!instances) {
+    instances = new Map();
+    net.routes.forEach((r, ri) =>
+      r.trips.forEach((t, ti) => {
+        const l = instances!.get(t.trip.id);
+        if (l) l.push([ri, ti]);
+        else instances!.set(t.trip.id, [[ri, ti]]);
+      }),
+    );
+    tripInstances.set(net, instances);
   }
 
-  const stopRoutes: [number, number][][] = stopIds.map(() => []);
-  routes.forEach((r, ri) => r.stops.forEach((s, pos) => stopRoutes[s]!.push([ri, pos])));
+  const changed = new Map<number, Map<number, RTrip>>();
+  for (const tripId of [...snap.byTrip.keys()].sort(cmp)) {
+    const inst = instances.get(tripId);
+    if (!inst) continue;
+    const trip = net.routes[inst[0]![0]]!.trips[inst[0]![1]]!.trip;
+    const posBySeq = new Map(trip.stopTimes.map((st, i) => [st.sequence, i]));
+    const live = new Map<number, number>();
+    for (const e of snap.byTrip.get(tripId)!) {
+      const pos = posBySeq.get(e.stop_sequence);
+      if (pos !== undefined && index.hubStopToStop.get(e.stop_id) === trip.stopTimes[pos]!.stopId) live.set(pos, Math.round(e.eta_at / 1000));
+    }
+    if (live.size === 0) continue;
+    const firstPos = Math.min(...live.keys());
+    let pick: [number, number] | null = null;
+    let pickDiff = 12 * 3600;
+    for (const [ri, ti] of inst) {
+      const d = Math.abs(net.routes[ri]!.trips[ti]!.times[firstPos]! - live.get(firstPos)!);
+      if (d < pickDiff) [pick, pickDiff] = [[ri, ti], d];
+    }
+    if (!pick) continue;
+    const rt = net.routes[pick[0]]!.trips[pick[1]]!;
+    const sched = rt.times;
+    const passed = Math.min(nowS - 1, live.get(firstPos)!);
+    const times: number[] = [];
+    let delay = 0;
+    sched.forEach((x, p) => {
+      let v: number;
+      if (p < firstPos) v = Math.min(x, passed);
+      else if (live.has(p)) {
+        v = live.get(p)!;
+        delay = v - x;
+      } else v = x + delay;
+      times.push(p > 0 ? Math.max(v, times[p - 1]!) : v);
+    });
+    let m = changed.get(pick[0]);
+    if (!m) changed.set(pick[0], (m = new Map()));
+    m.set(pick[1], { ...rt, times, scheduled: sched, liveFrom: firstPos });
+  }
+  if (changed.size === 0) return { net, liveTrips: 0 };
 
-  return { stopIds, stopIndex, routes, stopRoutes, footpaths: buildFootpaths(stopIds, index, o) };
+  const routes = net.routes.slice();
+  const extra: Route[] = [];
+  let liveTrips = 0;
+  for (const ri of [...changed.keys()].sort((a, b) => a - b)) {
+    const m = changed.get(ri)!;
+    liveTrips += m.size;
+    const base = net.routes[ri]!;
+    const [head, ...rest] = splitFifo(base.trips.map((t, ti) => m.get(ti) ?? t));
+    routes[ri] = { stops: base.stops, trips: head! };
+    for (const sub of rest) extra.push({ stops: base.stops, trips: sub });
+  }
+  routes.push(...extra);
+  return { net: { ...net, routes, stopRoutes: stopRoutesOf(net.stopIds.length, routes) }, liveTrips };
 }
 
 /** Walking links between stops within transferRadiusM (straight line); stops without coordinates get none. */
@@ -376,8 +469,6 @@ export type Leg =
         estimatedArrivalTime: string | null;
         arrivalDelayMinutes: number | null;
       } | null;
-      /** Set on the bus after a change, when live times leave less than the change time. */
-      connectionAtRisk?: { marginMinutes: number };
     };
 
 export interface Itinerary {
@@ -399,7 +490,8 @@ export interface TripPlan {
   date: string;
   after: string;
   timetable: TimetableInfo;
-  realtimeAvailable: boolean;
+  /** applied: the search used live times of the buses on the road (liveTrips of them). */
+  realtime: { applied: boolean; liveTrips: number };
   assumptions: PlannerOptions;
   itineraries: Itinerary[];
   note?: string;
@@ -445,13 +537,33 @@ export class PlannerService {
     const index = await this.network.get();
     const t = await this.gtfs.get();
     const cover = coverage(t, dateToInt(req.date), [...new Set(index.lotByAgency.values())]);
-    const net = this.networkFor(t, index, req.date);
+    const base = this.networkFor(t, index, req.date);
 
-    const [from, to] = await Promise.all([this.endpoint(req.from, index, net, o), this.endpoint(req.to, index, net, o)]);
+    const [from, to] = await Promise.all([this.endpoint(req.from, index, base, o), this.endpoint(req.to, index, base, o)]);
     if (from.ref.stopId && from.ref.stopId === to.ref.stopId) throw badRequest("SAME_ORIGIN_AND_DESTINATION", "Origin and destination are the same stop.");
 
     const today = lisbonNow(now).date;
-    const t0 = Math.round((req.after ? lisbonToEpoch(req.date, req.after) : req.date === today ? now : lisbonToEpoch(req.date, "00:00")) / 1000);
+    const nowS = Math.round(now / 1000);
+    let t0 = Math.round((req.after ? lisbonToEpoch(req.date, req.after) : req.date === today ? now : lisbonToEpoch(req.date, "00:00")) / 1000);
+
+    // Live times, when the search starts about now or later: buses on the road are where their ETAs say.
+    // Nobody can leave in the past, so the search then starts no earlier than now.
+    let net = base;
+    let liveTrips = 0;
+    let applied = false;
+    if (t0 >= nowS - LIVE_GRACE_S) {
+      let snapshot: EtaSnapshot | null = null;
+      try {
+        snapshot = await this.etas.snapshot();
+      } catch {
+        snapshot = null; // the timetable answer stands without live data
+      }
+      if (snapshot) {
+        ({ net, liveTrips } = withLiveTimes(base, snapshot, index, nowS));
+        applied = true;
+        t0 = Math.max(t0, nowS);
+      }
+    }
 
     // Repeated searches, each leaving just after the earliest departure found by the previous one.
     const raw: RawJourney[] = [];
@@ -465,16 +577,7 @@ export class PlannerService {
 
     const options = paretoAndSort(dedupe(raw.filter((j) => leaveOf(net, j) <= t0 + HORIZON_S)), net).slice(0, o.limit);
 
-    let snapshot: EtaSnapshot | null = null;
-    if (options.length && (req.date === today || req.date === addDays(today, -1))) {
-      try {
-        snapshot = await this.etas.snapshot();
-      } catch {
-        snapshot = null; // the timetable answer stands without live data
-      }
-    }
-
-    const ranked = options.map((j) => ({ at: [leaveOf(net, j), j.arrival, j.buses], it: this.format(j, net, index, from.ref, to.ref, snapshot, o) }));
+    const ranked = options.map((j) => ({ at: [leaveOf(net, j), j.arrival, j.buses], it: this.format(j, net, index, from.ref, to.ref) }));
     const walkOnly = walkOnlyOption(from.ref, to.ref, o, t0);
     if (walkOnly) ranked.push({ at: [t0, walkOnly.arrival, 0], it: walkOnly.it });
     ranked.sort((a, b) => a.at[0]! - b.at[0]! || a.at[1]! - b.at[1]! || a.at[2]! - b.at[2]!);
@@ -490,7 +593,7 @@ export class PlannerService {
       date: req.date,
       after: epochToLisbonIso(t0 * 1000),
       timetable: cover,
-      realtimeAvailable: snapshot !== null,
+      realtime: { applied, liveTrips },
       assumptions: o,
       itineraries,
       ...(itineraries.length === 0
@@ -539,14 +642,10 @@ export class PlannerService {
     index: NetworkIndex,
     from: PlaceRef,
     to: PlaceRef,
-    snap: EtaSnapshot | null,
-    o: PlannerOptions,
   ): Itinerary {
     const legs: Leg[] = [];
     const brief = (s: number): StopRefLite => ({ stopId: net.stopIds[s]!, name: index.stopById.get(net.stopIds[s]!)?.name ?? null });
     let walkM = 0;
-    let prevBus: { arr: number; est: number | null } | null = null;
-    let walkSinceBus = 0;
     for (const l of j.legs) {
       if (l.kind === "access") {
         if (l.walkM > 0) legs.push({ mode: "walk", from, to: brief(l.to), distanceM: l.walkM, minutes: Math.ceil(l.walkS / 60) });
@@ -556,18 +655,18 @@ export class PlannerService {
       if (l.kind === "walk") {
         legs.push({ mode: "walk", from: brief(l.from), to: brief(l.to), distanceM: l.walkM, minutes: Math.ceil(l.walkS / 60) });
         walkM += l.walkM;
-        walkSinceBus += l.walkS;
         continue;
       }
       const route = net.routes[l.route]!;
       const rt = route.trips[l.trip]!;
       const trip = rt.trip;
-      const dep = rt.times[l.boardPos]!;
-      const arr = rt.times[l.alightPos]!;
+      const sched = rt.scheduled ?? rt.times;
+      const dep = sched[l.boardPos]!;
+      const arr = sched[l.alightPos]!;
       const fromStop = route.stops[l.boardPos]!;
       const toStop = route.stops[l.alightPos]!;
-      const estDep = liveAt(snap, index, trip, l.boardPos, net.stopIds[fromStop]!);
-      const estArr = liveAt(snap, index, trip, l.alightPos, net.stopIds[toStop]!);
+      const estDep = rt.scheduled ? rt.times[l.boardPos]! : null;
+      const estArr = rt.scheduled ? rt.times[l.alightPos]! : null;
       const line = index.lineByNumber.get(trip.line);
       const leg: Leg = {
         mode: "bus",
@@ -594,14 +693,7 @@ export class PlannerService {
               }
             : null,
       };
-      if (prevBus && (prevBus.est !== null || estDep !== null)) {
-        const readyAt = (prevBus.est ?? prevBus.arr) + o.minChangeSeconds + walkSinceBus;
-        const margin = (estDep ?? dep) - readyAt;
-        if (margin < 0) leg.connectionAtRisk = { marginMinutes: Math.floor(margin / 60) };
-      }
       legs.push(leg);
-      prevBus = { arr, est: estArr };
-      walkSinceBus = 0;
     }
     if (j.egressWalkM > 0) legs.push({ mode: "walk", from: brief(j.egressStop), to, distanceM: j.egressWalkM, minutes: Math.ceil(j.egressWalkS / 60) });
     walkM += j.egressWalkM;
@@ -683,16 +775,6 @@ function paretoAndSort(js: RawJourney[], net: RoutingNetwork): RawJourney[] {
     if (!uniq.has(k)) uniq.set(k, x);
   }
   return [...uniq.values()].sort((a, b) => a.leave - b.leave || a.j.arrival - b.j.arrival || a.j.buses - b.j.buses || cmp(a.sig, b.sig)).map((x) => x.j);
-}
-
-/** Live ETA (epoch s) at a trip's position, from a reliable ETA naming the same pole. */
-function liveAt(snap: EtaSnapshot | null, index: NetworkIndex, trip: GtfsTrip, pos: number, poleId: string): number | null {
-  if (!snap) return null;
-  const st = trip.stopTimes[pos];
-  if (!st) return null;
-  const e = snap.byKey.get(etaKey(trip.id, st.sequence));
-  if (!e || index.hubStopToStop.get(e.stop_id) !== poleId) return null;
-  return Math.round(e.eta_at / 1000);
 }
 
 /** Walking all the way, when the two ends are within maxWalkM (straight line). */

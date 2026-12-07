@@ -182,8 +182,9 @@ export function createServer(api: ApiClient): McpServer {
         "another), from the published timetables of every lot. Returns the best options leaving from the given time: none is beaten " +
         "on leaving later, arriving earlier and changing less at once. Each itinerary has leave/arrive times, duration, number of " +
         "buses and changes, total walk, and legs: walk legs (metres, minutes) and bus legs (line, headsign, lot, tripId, from/to stop " +
-        "with ids, times, number of stops). For today, bus legs carry live estimates, and a change the live times make too tight is " +
-        "flagged connectionAtRisk. Changes allow at least 2 minutes; walking is 1.2 m/s on 1.3x the straight line. Only UNIR buses: " +
+        "with ids, times, number of stops). From now on, buses already on the road are routed at their live times: a late bus " +
+        "can still be caught and a change a delay breaks is replaced; their legs show scheduled and estimated times (itinerary " +
+        "times are the estimates). Buses not yet on the road follow the timetable. Changes allow at least 2 minutes; walking is 1.2 m/s on 1.3x the straight line. Only UNIR buses: " +
         "for trains use the CP tools, and Metro do Porto / STCP are not covered. timetable.lotsWithoutTimetable lists lots left out.",
       inputSchema: {
         from: z.string().describe("Origin. " + ENDPOINT_DESC),

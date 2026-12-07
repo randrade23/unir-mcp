@@ -57,7 +57,13 @@ RAPTOR (Delling, Pajor, Werneck, 2012): round k finds the earliest arrival with 
 - **Changes**: at the same pole, or one walk to a pole within 400 m (straight line). At least 2 min plus the walk. A change never waits more than 90 min (otherwise a late bus plus the first bus next morning would count as a journey).
 - **Walking**: 1.2 m/s over 1.3 × the straight line. Origin/destination: a stop ID gives that pole plus its 400 m neighbours; `lat,lon` or a geocoded place gives the poles within `maxWalk` (default 800 m). Same pole at both ends is a 400. When the ends are within `maxWalk`, walking all the way is also offered.
 - **Options**: search from `after`, then from one minute after the earliest departure found, up to 10 searches and 4 h of departures. Drop any option that another beats or equals on leave (later), arrival (earlier) and buses (fewer); among identical ones keep the first by leg signature.
-- **Live**: today (or yesterday's trips past midnight), bus legs get live departure/arrival estimates from the same ETA rules as departures. A change is `connectionAtRisk` when the live arrival, the change time and the walk come after the next bus's (live or scheduled) departure. The search itself uses the timetable only.
+- **Live times in the search**: used when the search starts no earlier than 10 min before now; it then starts at now (nobody leaves in the past). Per query, a copy of the network gets live times for every trip with reliable ETAs (same rules as departures: (trip, sequence), same pole, plateaus dropped):
+  - the ETA goes to the trip's instance (D−1, D or D+1) whose scheduled time there is nearest; instances are 24 h apart;
+  - positions before the first ETA are passed: set before now, so nobody boards there;
+  - a position between ETAs without one keeps the last known delay; times never decrease along a trip;
+  - trips without ETAs (not yet on the road) keep the timetable; a delay on a bus's current trip is not carried to its next one;
+  - routes whose trips now overtake each other are split again, so the search stays exact.
+  Bus legs show scheduled times plus estimates; itinerary leave/arrive are the estimates. `realtime: {applied, liveTrips}` says whether this happened. About 150–400 live trips; no measurable cost per query.
 
 | # | Tool | What it answers | Hub sources | Phase |
 |---|---|---|---|---|
@@ -68,7 +74,7 @@ RAPTOR (Delling, Pajor, Werneck, 2012): round k finds the earliest arrival with 
 | 5 | `get_line_schedule` | The timetable of a line for a date and direction, as departure times at the first stop or at a given `stop`. Answers "When does the 5001 leave Matosinhos on Saturday?" | per-lot plan GTFS | 2 |
 | 6 | `get_trip` | Where one specific bus is: every stop of the trip with scheduled time, live ETA, delay, status (passed / next / upcoming) and the last position of the buses on it. Takes a `tripId` from `get_departures` or `get_vehicles`. | per-lot plan GTFS, `/eta`, vehicles/positions | 3 |
 | 7 | `get_vehicles` | Live buses, by `line` or by `vehicleId`: position, bearing, speed, direction or headsign, the stop it last reported (mapped exactly from the legacy ID), its next stop with ETA and delay, how old the fix is, and the trip ID. | vehicles/positions, stops | 3 |
-| 8 | `plan_trip` | A to B with UNIR buses only, **changing buses** where needed (up to `maxTransfers`, default 2), across lots. Origin and destination can be stops, coordinates or places. Returns the Pareto-best options (leave later, arrive earlier, fewer buses) with walk and bus legs; live delays and at-risk changes for today. See [Trip planning](#trip-planning). | per-lot plan GTFS, stops, motis/geocode, eta | 4 |
+| 8 | `plan_trip` | A to B with UNIR buses only, **changing buses** where needed (up to `maxTransfers`, default 2), across lots. Origin and destination can be stops, coordinates or places. Returns the Pareto-best options (leave later, arrive earlier, fewer buses) with walk and bus legs. Buses on the road are routed at their live times. See [Trip planning](#trip-planning). | per-lot plan GTFS, stops, motis/geocode, eta | 4 |
 | 9 | `get_alerts` | Service alerts, optionally filtered by line or stop, mapped to line numbers and poles. Returns `[]` today, because no UNIR lot publishes alerts yet; the mapping follows the schema of Carris Metropolitana's feed on the same hub. | alerts | 4 |
 
 ### Not doing (for now)
@@ -102,7 +108,7 @@ Errors use the same shape as in cp-mcp: `{error:{code,message,details}}`.
 - [x] **2. Departures.** Expand patterns to trips for a date (handling `valid_on` and times past 24:00), merge them with ETAs, and compute delay. Tools: `get_departures`, `get_line_schedule`. Also add the directions served (line + headsign) to each `find_stops` result: poles across the street from each other share a name and lines, and only direction tells them apart (e.g. Maia "Igreja" `prg:mai:253` / `prg:mai:533`).
 - [x] **3. Live tracking.** Tools: `get_trip` and `get_vehicles`, with the legacy-to-hub stop index. Departures now give the qualified vehicle ID.
 - [x] **4. Trip planning and alerts.** `plan_trip` with changes (RAPTOR over the per-lot timetables), geocoding for places, live annotation; `get_alerts`.
-- [ ] **5. Later.** Health and readiness checks. Packaging (`npx`). Maybe: use live delays in the search itself, not only to annotate.
+- [ ] **5. Later.** Health and readiness checks. Packaging (`npx`). Maybe: delay propagation from a bus's current trip to its next (not done: it would be a guess).
 
 UNIR plus CP: an agent with both MCPs can combine them itself. To help, stops and lines include coordinates and municipality, which can be matched against CP stations. Neither MCP calls the other.
 
