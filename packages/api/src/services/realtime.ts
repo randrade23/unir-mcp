@@ -1,5 +1,5 @@
 import type { HubClient } from "../hub/client.js";
-import type { HubEta } from "../hub/types.js";
+import type { HubEta, HubVehiclePosition } from "../hub/types.js";
 import { Cached } from "../lib/cache.js";
 
 /** The hub refreshes ETAs about every 3 s; one snapshot of the whole network serves all requests for 10 s. */
@@ -83,4 +83,39 @@ export class EtaStore {
   snapshot(): Promise<EtaSnapshot> {
     return this.cache.get();
   }
+}
+
+/** The hub asks for at least 3 s between position reads; one snapshot serves all requests for 10 s. */
+const POSITIONS_TTL_MS = 10_000;
+
+/** Live vehicle positions for the whole network. Never served stale. */
+export class VehicleStore {
+  private readonly cache: Cached<HubVehiclePosition[]>;
+
+  constructor(hub: HubClient) {
+    this.cache = new Cached(() => hub.org<HubVehiclePosition[]>("/vehicles/positions"), POSITIONS_TTL_MS, Date.now, false);
+  }
+
+  positions(): Promise<HubVehiclePosition[]> {
+    return this.cache.get();
+  }
+}
+
+/** Qualified trip id: "[plan][agency]localId". */
+export const TRIP_ID_RE = /^\[([A-Z0-9]+)\]\[([A-Z0-9]+)\](\S+)$/;
+
+/** The agency of a qualified trip id, or null when it is not one. */
+export function agencyOfTripId(tripId: string): string | null {
+  return TRIP_ID_RE.exec(tripId)?.[2] ?? null;
+}
+
+/**
+ * ETAs carry the bare fleet number ("1-205"); positions the agency-prefixed id ("[KJTOU]1-205").
+ * The exact join is "[" + agency of the ETA's trip id + "]" + fleet number (verified live: every position's
+ * vehicle prefix equals its agency_id, and fleet numbers are unique within an agency).
+ */
+export function qualifyVehicleId(tripId: string, fleetNumber: string): string | null {
+  if (fleetNumber.startsWith("[")) return fleetNumber;
+  const agency = agencyOfTripId(tripId);
+  return agency ? `[${agency}]${fleetNumber}` : null;
 }

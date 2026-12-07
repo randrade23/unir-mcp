@@ -4,7 +4,7 @@ import { addDays, epochToLisbonIso, epochToLisbonTime, lisbonNow, lisbonToEpoch,
 import { type Coverage, coverage, type GtfsStore, type GtfsTrip, runsOn, type Timetable } from "./gtfs.js";
 import { type Line, type NetworkIndex, resolveLineId, resolveStopId, type Stop } from "./network-index.js";
 import type { NetworkService } from "./network.js";
-import { type EtaSnapshot, etaKey, type EtaStore } from "./realtime.js";
+import { type EtaSnapshot, etaKey, type EtaStore, qualifyVehicleId } from "./realtime.js";
 
 export const dateToInt = (date: string): number => Number(date.replaceAll("-", ""));
 
@@ -196,7 +196,7 @@ export class DepartureService {
         estimatedTime: eta ? epochToLisbonTime(eta.eta_at) : null,
         estimated: eta ? epochToLisbonIso(eta.eta_at) : null,
         delayMinutes: eta ? Math.round((eta.eta_at - c.at) / 60_000) : null,
-        vehicleId: eta ? eta.vehicle_id : null,
+        vehicleId: eta ? qualifyVehicleId(c.trip.id, eta.vehicle_id) : null,
         hubStopId: index.agencyLegacyToHubStop.get(`${c.trip.agencyId}|${stop.id}`) ?? null,
         stopSequence: st.sequence,
         _t: time,
@@ -209,7 +209,7 @@ export class DepartureService {
         ? []
         : [...snapshot.byKey.entries()]
             .filter(([k, e]) => !used.has(k) && e.eta_at >= afterEpoch && index.hubStopToStop.get(e.stop_id) === stop.id)
-            .map(([, e]) => ({ tripId: e.trip_id, vehicleId: e.vehicle_id, hubStopId: e.stop_id, stopSequence: e.stop_sequence, estimated: epochToLisbonIso(e.eta_at) }))
+            .map(([, e]) => ({ tripId: e.trip_id, vehicleId: qualifyVehicleId(e.trip_id, e.vehicle_id) ?? e.vehicle_id, hubStopId: e.stop_id, stopSequence: e.stop_sequence, estimated: epochToLisbonIso(e.eta_at) }))
             .sort((a, b) => cmp(a.estimated, b.estimated) || cmp(a.tripId, b.tripId));
 
     const limit = opts.limit ?? 20;

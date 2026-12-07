@@ -105,7 +105,7 @@ describe("GET /stops/:stop/departures", () => {
     ]);
     expect(body.departures[0]).toMatchObject({
       tripId: "[6SZUY][KJTOU]A-U:5001:0:1:0755",
-      vehicleId: "1-205",
+      vehicleId: "[KJTOU]1-205", // qualified from the bare ETA fleet number + the trip's agency
       realtime: true,
       hubStopId: "281263",
       headsign: "Sete Bicas (Metro)",
