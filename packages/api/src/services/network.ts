@@ -113,7 +113,7 @@ export class NetworkService {
   }
 
   /** "lat,lon" is used as is; anything else goes to the hub geocoder, restricted to the UNIR area. */
-  private async locate(near: string, index: NetworkIndex): Promise<{ place: Place; others: Place[] }> {
+  async locate(near: string, index: NetworkIndex): Promise<{ place: Place; others: Place[] }> {
     const coords = parseLatLon(near);
     if (coords) {
       return { place: { name: near.trim(), area: null, latitude: coords.lat, longitude: coords.lon, source: "coordinates" }, others: [] };

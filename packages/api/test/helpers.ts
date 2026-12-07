@@ -86,11 +86,56 @@ export const PLAN_FILES: Record<string, Record<string, string>> = {
   },
 };
 
+/**
+ * A UT3 plan (OP1VZ, PLANR) for the trip planner, weekdays only, on real poles. Served only when a test passes
+ * PLANNER_PLANS as the plan list. From Cruz (prg:mat:111) to Castêlo da Maia (prg:mai:518):
+ * - 9104 goes direct but slowly: 07:50 -> 10:30.
+ * - 9101 to Cruz de Pau (prg:mat:229), change to 9102 to Sete Bicas (prg:mat:857), walk 233 m to Parque do
+ *   Carriçal (prg:mat:864), take 9103: 08:00 -> 09:40, and an hour-later copy 08:30 -> 10:10.
+ * - A last 9101 at 23:00, whose only onward bus is the next morning's.
+ */
+const stopTimes = (trip: string, calls: [string, string][]) => calls.map(([hhmm, stop], i) => [trip, `${hhmm}:00`, `${hhmm}:00`, stop, String(i + 1), ""]);
+PLAN_FILES.PLANR = {
+  "calendar.txt": csv([
+    ["service_id", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "start_date", "end_date"],
+    ["W", "1", "1", "1", "1", "1", "0", "0", "20261201", "20261231"],
+  ]),
+  "routes.txt": csv([
+    ["route_id", "route_short_name", "route_long_name"],
+    ...["9101", "9102", "9103", "9104"].map((l) => [`ln:${l}`, l, `Test ${l}`]),
+  ]),
+  "trips.txt": csv([
+    ["route_id", "service_id", "trip_id", "trip_headsign", "trip_short_name", "direction_id", "shape_id", "pattern_id"],
+    ["ln:9101", "W", "W:9101:0800", "Cruz de Pau", "9101", "0", "p9101", "p9101"],
+    ["ln:9101", "W", "W:9101:0830", "Cruz de Pau", "9101", "0", "p9101", "p9101"],
+    ["ln:9101", "W", "W:9101:2300", "Cruz de Pau", "9101", "0", "p9101", "p9101"],
+    ["ln:9102", "W", "W:9102:0845", "Maia", "9102", "0", "p9102", "p9102"],
+    ["ln:9102", "W", "W:9102:0915", "Maia", "9102", "0", "p9102", "p9102"],
+    ["ln:9103", "W", "W:9103:0910", "Castêlo da Maia", "9103", "0", "p9103", "p9103"],
+    ["ln:9103", "W", "W:9103:0940", "Castêlo da Maia", "9103", "0", "p9103", "p9103"],
+    ["ln:9104", "W", "W:9104:0750", "Castêlo da Maia", "9104", "0", "p9104", "p9104"],
+  ]),
+  "stop_times.txt": csv([
+    ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence", "shape_dist_traveled"],
+    ...stopTimes("W:9101:0800", [["08:00", "prg:mat:111"], ["08:10", "prg:mat:200"], ["08:40", "prg:mat:229"]]),
+    ...stopTimes("W:9101:0830", [["08:30", "prg:mat:111"], ["08:40", "prg:mat:200"], ["09:10", "prg:mat:229"]]),
+    ...stopTimes("W:9101:2300", [["23:00", "prg:mat:111"], ["23:10", "prg:mat:200"], ["23:40", "prg:mat:229"]]),
+    ...stopTimes("W:9102:0845", [["08:45", "prg:mat:229"], ["09:00", "prg:mat:857"], ["09:20", "prg:mai:552"]]),
+    ...stopTimes("W:9102:0915", [["09:15", "prg:mat:229"], ["09:30", "prg:mat:857"], ["09:50", "prg:mai:552"]]),
+    ...stopTimes("W:9103:0910", [["09:10", "prg:mat:864"], ["09:40", "prg:mai:518"]]),
+    ...stopTimes("W:9103:0940", [["09:40", "prg:mat:864"], ["10:10", "prg:mai:518"]]),
+    ...stopTimes("W:9104:0750", [["07:50", "prg:mat:111"], ["08:30", "prg:mat:200"], ["10:30", "prg:mai:518"]]),
+  ]),
+};
+
 export const PLANS: HubPlan[] = [
   plan("6SZUY", "KJTOU", "UT1", 20261201, 20261231, true),
   plan("FR6KW", "1H6XC", "UT2", 20261111, 20261231, true),
   plan("OLD01", "KJTOU", "UT1", 20260724, 20261130, false), // inactive: never loaded
 ];
+
+/** Only the planner test plan (UT3), so the other lots have no timetable. */
+export const PLANNER_PLANS: HubPlan[] = [plan("PLANR", "OP1VZ", "UT3", 20261201, 20261231, true)];
 
 function plan(id: string, agency: string, code: string, from: number, until: number, active: boolean): HubPlan {
   return {
@@ -105,7 +150,7 @@ function plan(id: string, agency: string, code: string, from: number, until: num
   };
 }
 
-const eta = (trip: string, stop: string, seq: number, hhmm: string, vehicle = "1-100"): HubEta => ({
+export const eta = (trip: string, stop: string, seq: number, hhmm: string, vehicle = "1-100"): HubEta => ({
   trip_id: trip,
   vehicle_id: vehicle,
   stop_id: stop,

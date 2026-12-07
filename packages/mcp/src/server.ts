@@ -169,5 +169,55 @@ export function createServer(api: ApiClient): McpServer {
     (a) => run(() => api.get("/vehicles", { line: a.line, vehicleId: a.vehicleId })),
   );
 
+  const ENDPOINT_DESC =
+    'A stop id from find_stops ("prg:mai:552"; nearby stops within a short walk count too), "lat,lon", or a place/address in the UNIR area ' +
+    '(geocoded; the response shows the place used and otherPlaces).';
+
+  server.registerTool(
+    "plan_trip",
+    {
+      title: "Plan a UNIR bus journey, with changes",
+      description:
+        "Journeys between two points on UNIR buses, changing buses where needed (at the same stop or by walking up to 400 m to " +
+        "another), from the published timetables of every lot. Returns the best options leaving from the given time: none is beaten " +
+        "on leaving later, arriving earlier and changing less at once. Each itinerary has leave/arrive times, duration, number of " +
+        "buses and changes, total walk, and legs: walk legs (metres, minutes) and bus legs (line, headsign, lot, tripId, from/to stop " +
+        "with ids, times, number of stops). For today, bus legs carry live estimates, and a change the live times make too tight is " +
+        "flagged connectionAtRisk. Changes allow at least 2 minutes; walking is 1.2 m/s on 1.3x the straight line. Only UNIR buses: " +
+        "for trains use the CP tools, and Metro do Porto / STCP are not covered. timetable.lotsWithoutTimetable lists lots left out.",
+      inputSchema: {
+        from: z.string().describe("Origin. " + ENDPOINT_DESC),
+        to: z.string().describe("Destination. " + ENDPOINT_DESC),
+        date: z.string().optional().describe(DATE_DESC),
+        after: z.string().optional().describe('Leave from this time on, "HH:mm". Defaults to now when the date is today, else 00:00.'),
+        maxTransfers: z.number().int().min(0).max(3).optional().describe("Most changes of bus (default 2; 0 = direct only)."),
+        maxWalk: z.number().int().min(0).max(2000).optional().describe("Most metres (straight line) to walk to the first and from the last stop when from/to is a place (default 800)."),
+        limit: z.number().int().min(1).max(10).optional().describe("Max itineraries (default 5)."),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    (a) =>
+      run(() =>
+        api.get("/plan", { from: a.from, to: a.to, date: a.date, after: a.after, maxTransfers: a.maxTransfers, maxWalk: a.maxWalk, limit: a.limit }),
+      ),
+  );
+
+  server.registerTool(
+    "get_alerts",
+    {
+      title: "UNIR service alerts",
+      description:
+        "Current and upcoming service alerts (detours, delays, stops moved, extra or reduced service) published for UNIR, with title, " +
+        "description, cause, effect, period, whether active now, lot, and the lines and stops (ids) concerned. Filter by line (alerts " +
+        "naming it, plus alerts for its whole lot) or by stop (alerts naming it, or any line serving it). UNIR often publishes none.",
+      inputSchema: {
+        line: z.string().optional().describe(LINE_DESC),
+        stop: z.string().optional().describe(STOP_DESC),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    (a) => run(() => api.get("/alerts", { line: a.line, stop: a.stop })),
+  );
+
   return server;
 }

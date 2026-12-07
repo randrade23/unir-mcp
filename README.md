@@ -6,7 +6,8 @@ An unofficial MCP server for **UNIR**, the bus network of the Área Metropolitan
 - which lines go somewhere, and what route a line takes
 - when the next buses leave a stop, with live ETAs and delays
 - where a bus is now
-- how to get from A to B on UNIR
+- how to get from A to B on UNIR, changing buses where needed
+- which service alerts apply to a line or stop
 
 ```
 agent ──MCP/stdio──▶ packages/mcp ──HTTP──▶ packages/api ──HTTPS──▶ TML Mobilidade hub (public, org 53JAZ)
@@ -70,8 +71,19 @@ Stops are identified by id, never by name. Names are only searched by `find_stop
 | `get_line_schedule` | A line's timetable for a day, per direction, from the first stop or a given stop. |
 | `get_trip` | One trip stop by stop: scheduled time, live ETA and delay, status (passed / next / upcoming, from the ETAs), and the buses on it. |
 | `get_vehicles` | Live buses of a line, or one bus: position, speed (km/h), fix age, trip, the stop it last reported and its next stop with ETA and delay. |
+| `plan_trip` | A to B on UNIR buses, **with changes** (up to 2 by default, across lots), from stop ids, `lat,lon` or places. Returns the options no other beats on leaving later, arriving earlier and changing less, with walk and bus legs. For today, live delays are added and tight changes are flagged. |
+| `get_alerts` | Current and upcoming service alerts, by line or by stop, mapped to line numbers and stop ids. UNIR publishes none yet. |
 
-More tools are planned in [docs/plan.md](docs/plan.md): trip planning and alerts.
+## Trip planning
+
+`plan_trip` runs RAPTOR (round-based public transit routing) over the lots' timetables, so it can change buses any number of times up to `maxTransfers`. It is deterministic: every tie is broken by id.
+
+- **Network**: the trips running on the day before, the day and the day after (so night buses and journeys past midnight work). Trips with the same stop sequence form a route.
+- **Changes**: at the same stop, or by walking to another stop within 400 m (straight line). A change takes at least 2 minutes plus the walk, and never waits more than 90 minutes for the next bus.
+- **Walking**: 1.2 m/s over 1.3 times the straight-line distance. From and to a place, stops within `maxWalk` (default 800 m, straight line) count. When the ends are within that distance, walking all the way is also offered.
+- **Options**: searches leaving from `after`, then again just after each departure found, for up to 4 hours. It keeps the options that no other beats on all three of leaving later, arriving earlier and fewer buses.
+- **Live data** (today only): each bus leg gets the live departure and arrival estimates when the bus is on the road. A change whose live times leave less than the change time is flagged `connectionAtRisk`. The search itself uses the timetable.
+- Only UNIR buses: no Metro, STCP or CP. An agent can combine this with the CP tools itself.
 
 ## Data sources
 
@@ -79,6 +91,7 @@ More tools are planned in [docs/plan.md](docs/plan.md): trip planning and alerts
 - **Timetables**: each lot's **active plan GTFS** from `/53JAZ/plans`. The hub's pattern JSON and merged GTFS are both wrong for UT3 ([details](docs/tml-hub-api.md#timetables-checked-2026-12-07)). These feeds are about 17.5 MB in all, downloaded at most every 6 h.
 - **Live ETAs**: the hub's `/eta`, read at most every 10 s. They are checked before use: an ETA must name the same pole, and flat predictions are discarded.
 - **Live positions**: the hub's `/vehicles/positions`, read at most every 10 s. Nothing older is served.
+- **Alerts**: the hub's `/alerts`, read at most every 30 s.
 
 ## REST API
 
@@ -91,6 +104,8 @@ GET /stops/:stop/departures?date=&after=HH:mm&line=&limit=
 GET /lines/:line/schedule?date=&direction=0|1&stop=
 GET /trips/:tripId?date=         (qualified id, e.g. [6SZUY][KJTOU]A-U:5001:0:1:0755)
 GET /vehicles?line=&vehicleId=   (one of them is required)
+GET /plan?from=&to=&date=&after=HH:mm&maxTransfers=&maxWalk=&limit=
+GET /alerts?line=&stop=
 ```
 
 Errors look like `{error:{code,message,details}}`.

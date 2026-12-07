@@ -76,8 +76,16 @@ Line short names (`5001`, …) are unique across all UNIR lots, so a bare line n
 
 | Path | Notes |
 |---|---|
-| ✅ `/53JAZ/alerts` | JSON. Returns `[]` for UNIR today (`service_alerts_enabled: false` on every lot). |
+| ✅ `/53JAZ/alerts` | JSON. Returns `[]` for UNIR today (`service_alerts_enabled: false` on every lot). Schema below, taken from Carris Metropolitana (`/LA3SO/alerts`, 98 alerts on 2026-12-07). |
 | `/53JAZ/alerts/gtfs`, `/gtfs.pb`, `/53JAZ/alerts.rss` | Other formats of the same feed. |
+
+Alert fields: `_id, agency_id, title, description, cause, effect, active_period_start_date, active_period_end_date (epoch ms; end may be null), info_url, image_url, municipality_ids, coordinates, reference_type, references[{parent_id, child_ids}]`. `cause` and `effect` are GTFS-RT enums (seen: `CONSTRUCTION`, `OTHER_CAUSE`, `DEMONSTRATION`, `WEATHER`; `SIGNIFICANT_DELAYS`, `DETOUR`, `ADDITIONAL_SERVICE`, `MODIFIED_SERVICE`, `STOP_MOVED`, `REDUCED_SERVICE`, `NO_SERVICE`). By `reference_type`:
+
+| `reference_type` | `parent_id` | `child_ids` | Seen (CM) |
+|---|---|---|---|
+| `lines` | hub line ID, e.g. `[LA77N]1528` | `[]` | 93 |
+| `stops` | hub stop ID, e.g. `360033` | hub line IDs affected at that stop | 4 |
+| `agency` | agency ID | `[]` | 1 |
 
 ### Plans / GTFS
 

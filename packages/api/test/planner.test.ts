@@ -1,0 +1,162 @@
+import { describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { eta, fixtureHub, NOW, PLANNER_PLANS } from "./helpers.js";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = any;
+
+const T = (id: string) => `[PLANR][OP1VZ]${id}`;
+
+async function plan(qs: string, extra: Record<string, unknown> = {}): Promise<{ status: number; body: Json }> {
+  const { hub } = fixtureHub({ "/53JAZ/plans": PLANNER_PLANS, "/53JAZ/eta": [], ...extra });
+  const res = await createApp({ hub, now: () => NOW }).request(`/plan?${qs}`);
+  return { status: res.status, body: await res.json() };
+}
+
+/** line@from>to dep-arr, walk legs as ~metres */
+const legsOf = (it: Json) =>
+  it.legs.map((l: Json) => (l.mode === "bus" ? `${l.line}@${l.from.stopId}>${l.to.stopId} ${l.departureTime}-${l.arrivalTime}` : `walk ${l.distanceM}m`));
+
+describe("GET /plan", () => {
+  it("changes buses, including a walk between stops, and keeps the slower direct bus as an option", async () => {
+    const { status, body } = await plan("from=prg:mat:111&to=prg:mai:518&after=07:30");
+    expect(status).toBe(200);
+    expect(body.from).toMatchObject({ type: "stop", stopId: "prg:mat:111", name: "Cruz" });
+    expect(body.timetable.lotsWithoutTimetable).toEqual(["UT1", "UT2", "UT4", "UT5", "UT6"]);
+    expect(body.itineraries.map((i: Json) => [i.leaveTime, i.arriveTime, i.buses, i.transfers])).toEqual([
+      ["07:50", "10:30", 1, 0],
+      ["08:00", "09:40", 3, 2],
+      // Catches the slow 9104 further on, at Vilar do Senhor: leaves later, same arrival.
+      ["08:00", "10:30", 2, 1],
+      ["08:30", "10:10", 3, 2],
+    ]);
+    expect(legsOf(body.itineraries[2])).toEqual(["9101@prg:mat:111>prg:mat:200 08:00-08:10", "9104@prg:mat:200>prg:mai:518 08:30-10:30"]);
+    expect(legsOf(body.itineraries[1])).toEqual([
+      "9101@prg:mat:111>prg:mat:229 08:00-08:40",
+      "9102@prg:mat:229>prg:mat:857 08:45-09:00",
+      "walk 303m",
+      "9103@prg:mat:864>prg:mai:518 09:10-09:40",
+    ]);
+    const walk = body.itineraries[1].legs[2];
+    expect(walk).toMatchObject({ from: { stopId: "prg:mat:857", name: "Sete Bicas" }, to: { stopId: "prg:mat:864" }, minutes: 5 });
+    expect(body.itineraries[1]).toMatchObject({ durationMinutes: 100, walkM: 303 });
+    expect(body.itineraries[1].legs[0]).toMatchObject({ tripId: T("W:9101:0800"), lot: "UT3", headsign: "Cruz de Pau", stops: 2, serviceDate: "2026-12-07" });
+  });
+
+  it("respects maxTransfers", async () => {
+    const { body } = await plan("from=prg:mat:111&to=prg:mai:518&after=07:30&maxTransfers=1");
+    expect(body.itineraries.map((i: Json) => [i.leaveTime, i.arriveTime, i.buses])).toEqual([
+      ["07:50", "10:30", 1],
+      ["08:00", "10:30", 2],
+    ]);
+    const none = await plan("from=prg:mat:111&to=prg:mai:518&after=07:30&maxTransfers=0");
+    expect(none.body.itineraries.map((i: Json) => i.buses)).toEqual([1]);
+  });
+
+  it("never makes a change shorter than the minimum change time", async () => {
+    // From 08:20 the 08:00 run of 9101 is gone; the 08:30 run reaches Cruz de Pau at 09:10 and can't make the
+    // 08:45 9102: it takes the 09:15.
+    const { body } = await plan("from=prg:mat:111&to=prg:mai:518&after=08:20");
+    expect(legsOf(body.itineraries[0])).toEqual([
+      "9101@prg:mat:111>prg:mat:229 08:30-09:10",
+      "9102@prg:mat:229>prg:mat:857 09:15-09:30",
+      "walk 303m",
+      "9103@prg:mat:864>prg:mai:518 09:40-10:10",
+    ]);
+  });
+
+  it("never waits overnight at a change", async () => {
+    const { body } = await plan("from=prg:mat:111&to=prg:mai:552&after=22:00");
+    expect(body.itineraries).toEqual([]);
+  });
+
+  it("walks from coordinates to the first stop", async () => {
+    const { body } = await plan("from=41.2540,-8.7068&to=prg:mai:518&after=07:55");
+    expect(body.from).toMatchObject({ type: "place", source: "coordinates" });
+    const first = body.itineraries[0];
+    expect(first.legs[0]).toMatchObject({ mode: "walk", to: { stopId: "prg:mat:111" } });
+    expect(first.legs[1]).toMatchObject({ mode: "bus", line: "9101", departureTime: "08:00" });
+    expect(first.leaveTime < "08:00").toBe(true);
+  });
+
+  it("flags a change that live times put at risk", async () => {
+    // 9101 08:00 is 6 min late at Cruz de Pau (hub stop 281263, seq 3): due 08:46, the 9102 leaves 08:45.
+    const { body } = await plan("from=prg:mat:111&to=prg:mai:518&after=08:00", {
+      "/53JAZ/eta": [eta(T("W:9101:0800"), "281263", 3, "08:46", "3-100")],
+    });
+    const it = body.itineraries.find((i: Json) => i.leaveTime === "08:00");
+    expect(body.realtimeAvailable).toBe(true);
+    expect(it.legs[0].realtime).toMatchObject({ estimatedArrivalTime: "08:46", arrivalDelayMinutes: 6, estimatedDepartureTime: null });
+    expect(it.legs[1].connectionAtRisk).toEqual({ marginMinutes: -3 });
+  });
+
+  it("offers walking when the ends are close, and rejects the same stop twice", async () => {
+    const near = await plan("from=prg:mat:857&to=prg:mat:864&after=08:00");
+    expect(near.body.itineraries).toHaveLength(1);
+    expect(near.body.itineraries[0]).toMatchObject({ buses: 0, walkM: 303, durationMinutes: 5 });
+    const same = await plan("from=prg:mat:857&to=PRG:MAT:857");
+    expect(same.status).toBe(400);
+    expect(same.body.error.code).toBe("SAME_ORIGIN_AND_DESTINATION");
+  });
+
+  it("explains an empty answer", async () => {
+    const { body } = await plan("from=prg:mat:111&to=prg:mai:518&after=10:00");
+    expect(body.itineraries).toEqual([]);
+    expect(body.note).toMatch(/No journey/);
+  });
+
+  it("is deterministic", async () => {
+    const a = await plan("from=prg:mat:111&to=prg:mai:518&after=07:30");
+    const b = await plan("from=prg:mat:111&to=prg:mai:518&after=07:30");
+    expect(JSON.stringify(a.body)).toBe(JSON.stringify(b.body));
+  });
+});
+
+describe("GET /alerts", () => {
+  const day = 86_400_000;
+  const alert = (id: string, type: "lines" | "stops" | "agency", refs: [string, string[]][], start: number, end: number | null, agency = "KJTOU") => ({
+    _id: id,
+    agency_id: agency,
+    title: `t ${id}`,
+    description: "d",
+    cause: "CONSTRUCTION",
+    effect: "DETOUR",
+    active_period_start_date: start,
+    active_period_end_date: end,
+    info_url: null,
+    image_url: null,
+    municipality_ids: [],
+    coordinates: null,
+    reference_type: type,
+    references: refs.map(([parent_id, child_ids]) => ({ parent_id, child_ids })),
+  });
+  const ALERTS = [
+    alert("A1", "lines", [["[KJTOU]5001", []]], NOW - day, NOW + day),
+    alert("A2", "stops", [["106736", ["[1H6XC]7001"]]], NOW + day, null, "1H6XC"),
+    alert("A3", "agency", [["1H6XC", []]], NOW - 2 * day, null, "1H6XC"),
+    alert("A4", "lines", [["[KJTOU]5001", []]], NOW - 3 * day, NOW - day),
+    alert("A5", "lines", [["[KJTOU]6012", []], ["[KJTOU]9999", []]], NOW - day, NOW + day),
+  ];
+  const alerts = async (qs = "") => {
+    const { hub } = fixtureHub({ "/53JAZ/alerts": ALERTS });
+    const res = await createApp({ hub, now: () => NOW }).request(`/alerts${qs}`);
+    return (await res.json()) as Json;
+  };
+  const ids = (b: Json) => b.alerts.map((a: Json) => a.id);
+
+  it("maps hub ids to line numbers and poles, drops ended alerts, current first", async () => {
+    const body = await alerts();
+    expect(ids(body)).toEqual(["A3", "A1", "A5", "A2"]);
+    const a2 = body.alerts[3];
+    expect(a2).toMatchObject({ lot: "UT2", scope: "stops", activeNow: false, lines: ["7001"], stops: [{ stopId: "prg:mai:552", name: "Maia (Igreja)", lines: ["7001"] }] });
+    expect(body.alerts[2]).toMatchObject({ lines: ["6012"], unresolved: ["[KJTOU]9999"] });
+  });
+
+  it("filters by line (incl. its lot's agency-wide alerts) and by stop (incl. lines serving it)", async () => {
+    expect(ids(await alerts("?line=5001"))).toEqual(["A1"]);
+    expect(ids(await alerts("?line=7001"))).toEqual(["A3", "A2"]);
+    const byStop = await alerts("?stop=prg:mai:552");
+    expect(byStop.stop).toEqual({ stopId: "prg:mai:552", name: "Maia (Igreja)" });
+    expect(ids(byStop)).toEqual(["A3", "A5", "A2"]);
+  });
+});
