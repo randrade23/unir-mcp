@@ -5,6 +5,8 @@ import { type ApiClient, ApiError } from "./api-client.js";
 
 const DATE_DESC = 'Service date: "YYYY-MM-DD", "today" or "tomorrow" (Portugal time). Defaults to today.';
 const LINE_DESC = 'Line number, e.g. "5001" (unique across UNIR lots), or the hub line id, e.g. "[KJTOU]5001".';
+const STOP_DESC = 'Stop id from find_stops: the pole code, e.g. "prg:mai:552" (a hub stop id like "106736" also works). Not a name.';
+const TIME_DESC = 'Only from this time on, "HH:mm". Defaults to now when the date is today, else 00:00.';
 
 function ok(data: unknown): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(data) }] };
@@ -44,8 +46,9 @@ export function createServer(api: ApiClient): McpServer {
       title: "Find UNIR stops",
       description:
         "Finds stops by name and/or near a location, and returns their ids for the other tools. Each result is a physical stop with its id " +
-        "(\"prg:xxx:n\"), name, locality, parish, municipality, coordinates and the lines serving it. Many names repeat across the network, " +
-        "so use locality/municipality to tell them apart. With near, results are within radius and sorted by distance; when near is a place " +
+        "(\"prg:xxx:n\"), name, locality, parish, municipality, coordinates, the lines serving it and the directions (line + headsign) " +
+        "departing from it. Many names repeat across the network, and stops on opposite sides of a road share name and lines: use " +
+        "locality/municipality and the directions to pick the right one. With near, results are within radius and sorted by distance; when near is a place " +
         "name it is geocoded, and the response shows the place used (place) and other matches (otherPlaces); pass \"lat,lon\" to be exact.",
       inputSchema: {
         query: z.string().optional().describe('Stop name or part of it, accents/case ignored (e.g. "Maia Igreja"). A stop id also works.'),
@@ -81,8 +84,8 @@ export function createServer(api: ApiClient): McpServer {
     {
       title: "UNIR line route",
       description:
-        "Shows one line's directions (headsign) and, for each, the ordered stops with their ids and distance from the start, plus whether the " +
-        "direction runs on the given date, how many trips it has that day, and the next date it runs.",
+        "Shows one line's directions (headsign) and, for each, the ordered stops with their ids, plus whether the direction runs on the " +
+        "given date, how many trips it has that day, and the next date it runs.",
       inputSchema: {
         line: z.string().describe(LINE_DESC),
         date: z.string().optional().describe(DATE_DESC),
@@ -90,6 +93,45 @@ export function createServer(api: ApiClient): McpServer {
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     (a) => run(() => api.get(`/lines/${encodeURIComponent(a.line)}`, { date: a.date })),
+  );
+
+  server.registerTool(
+    "get_departures",
+    {
+      title: "Next buses at a UNIR stop",
+      description:
+        "Departures from one stop (all UNIR lots serving it), in time order: line, headsign, scheduled time and, for buses already on the " +
+        "road, the live ETA, delay in minutes and vehicle. realtime=false rows are timetable only (the bus has no live data yet). Buses that " +
+        "end their trip at this stop are not departures (counted in arrivalsOnly). timetable.lotsWithoutTimetable lists lots whose buses " +
+        "are missing because they publish no timetable for the date. Future dates give the timetable.",
+      inputSchema: {
+        stop: z.string().describe(STOP_DESC),
+        date: z.string().optional().describe(DATE_DESC),
+        after: z.string().optional().describe(TIME_DESC),
+        line: z.string().optional().describe("Only this line. " + LINE_DESC),
+        limit: z.number().int().min(1).max(100).optional().describe("Max departures (default 20)."),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    (a) => run(() => api.get(`/stops/${encodeURIComponent(a.stop)}/departures`, { date: a.date, after: a.after, line: a.line, limit: a.limit })),
+  );
+
+  server.registerTool(
+    "get_line_schedule",
+    {
+      title: "UNIR line timetable",
+      description:
+        "A line's timetable for one day: per direction, every departure time from the first stop, or from the given stop, with the " +
+        "arrival time at the end of the line. Answers \"when does the 5001 leave X on Saturday?\".",
+      inputSchema: {
+        line: z.string().describe(LINE_DESC),
+        date: z.string().optional().describe(DATE_DESC),
+        direction: z.number().int().min(0).max(1).optional().describe("0 or 1, as in get_line. Default both."),
+        stop: z.string().optional().describe("Times at this stop instead of the first. " + STOP_DESC),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    (a) => run(() => api.get(`/lines/${encodeURIComponent(a.line)}/schedule`, { date: a.date, direction: a.direction, stop: a.stop })),
   );
 
   return server;

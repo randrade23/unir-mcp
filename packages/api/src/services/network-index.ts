@@ -68,6 +68,8 @@ export interface NetworkIndex {
   /** Line numbers shared by more than one hub line (should be empty). */
   ambiguousLineNumbers: Map<string, string[]>;
   municipalities: string[];
+  /** agency id -> lot code ("UT1"), for every agency of the organization. */
+  lotByAgency: Map<string, string>;
   /** Data inconsistencies found while indexing. Each one excluded something rather than guessing. */
   warnings: string[];
 }
@@ -209,6 +211,7 @@ export function buildNetworkIndex(agencies: HubAgency[], hubStops: HubStop[], hu
     lineByHubId,
     ambiguousLineNumbers,
     municipalities,
+    lotByAgency,
     warnings,
   };
 }

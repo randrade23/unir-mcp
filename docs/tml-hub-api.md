@@ -57,16 +57,16 @@ Line short names (`5001`, …) are unique across all UNIR lots, so a bare line n
 | ✅ `/53JAZ/network/lines/{lineId}` | `Line` | Needs `[KJTOU]5001`, URL-encoded. |
 | ✅ `/53JAZ/network/routes` | `Route[]` (602) | Same shape as a line, plus `line_id`. |
 | ✅ `/53JAZ/network/routes/{routeId}` | `Route` | |
-| ✅ `/53JAZ/network/patterns/{patternId}` | `Pattern[]`, usually 1, one per version | **This is where the timetables are.** `headsign, direction_id, path[] {stop_id, stop_sequence, distance, allow_pickup, allow_drop_off}, shape_polyline, valid_on[] (YYYYMMDD), trips[] {trip_ids[], service_ids[], valid_on[], schedule[] {stop_id, stop_sequence, arrival_time, arrival_time_24h}}`. Each trip group shares one timetable across several service days. There are 1,101 patterns in all. `valid_on` arrays are not sorted. |
+| ✅ `/53JAZ/network/patterns/{patternId}` | `Pattern[]`, usually 1, one per version | ⚠️ **Not used: can be stale** (see "Timetables" below). `headsign, direction_id, path[] {stop_id, stop_sequence, distance, allow_pickup, allow_drop_off}, shape_polyline, valid_on[] (YYYYMMDD), trips[] {trip_ids[], service_ids[], valid_on[], schedule[] {stop_id, stop_sequence, arrival_time, arrival_time_24h}}`. Each trip group shares one timetable across several service days. There are 1,101 patterns in all. `valid_on` arrays are not sorted. |
 | `/53JAZ/network/shapes/{shapeId}` | `{encoded_polyline, extension}` | Slow, because it scans patterns on the server. Use `pattern.shape_polyline` instead. |
 
 ### Realtime
 
 | Path | Returns | Notes |
 |---|---|---|
-| ✅ `/53JAZ/eta/by-stop/{stopId}` | `Eta[]` `{trip_id, vehicle_id, stop_id, stop_name, stop_sequence, eta_seconds, eta_at}` | Hub stop ID only (a legacy `prg:` ID returns `[]`). **Only trips that already have a vehicle**, so it lists no departures that are only scheduled. `eta_seconds` can be negative (just passed). |
+| ✅ `/53JAZ/eta/by-stop/{stopId}` | `Eta[]` `{trip_id, vehicle_id, stop_id, stop_name, stop_sequence, eta_seconds, eta_at}` | Hub stop ID only (a legacy `prg:` ID returns `[]`). **Only trips that already have a vehicle**, so it lists no departures that are only scheduled. `eta_seconds` can be negative (just passed). Because of the two problems in "Realtime quirks", we read `/eta` instead. |
 | ✅ `/53JAZ/eta/by-trip/{tripId}` | `Eta[]` for the remaining stops of one trip | |
-| ✅ `/53JAZ/eta` | every ETA (about 7.7k rows, 1.3 MB) | |
+| ✅ `/53JAZ/eta` | every ETA (about 7.7k rows, 1.3 MB) | **What we use**: one snapshot (cached 10 s) shows each trip's whole sequence of ETAs, which is needed to spot flat predictions. |
 | `/53JAZ/eta/gtfs`, `/gtfs.pb` | GTFS-RT TripUpdates (JSON / protobuf) | |
 | ✅ `/53JAZ/vehicles/positions` | `VehiclePosition[]` (about 300 live) | `vehicle_id, agency_id, latitude, longitude, bearing, speed, route_short_name, route_id, pattern_id, trip_id, direction_id, stop_id (legacy prg: form), shape_id, created_at, received_at, operational_date`. `current_status` and `license_plate` are null. Fixes are up to about 75 s old. |
 | `/53JAZ/vehicles/positions/gtfs`, `/gtfs.pb` | GTFS-RT VehiclePositions | What pt-transit-delays reads. |
@@ -83,8 +83,8 @@ Line short names (`5001`, …) are unique across all UNIR lots, so a bare line n
 
 | Path | Notes |
 |---|---|
-| ✅ `/53JAZ/plans` | Approved plans per lot with `active_from/until`, `is_active`, and pre-signed (expiring) GTFS URLs. |
-| ✅ `/53JAZ/plans/gtfs` | Merged GTFS zip (12.7 MB zipped, 80 MB unzipped; no `calendar.txt`, only `calendar_dates`). A fallback if the pattern API is not enough. |
+| ✅ `/53JAZ/plans` | Plans per lot with `active_from/until`, `is_active`, `hash`, and pre-signed (expiring) GTFS URLs. **Our timetable source** is the `operation_gtfs_normalized_url` of each active plan (1.8–5 MB each). |
+| ✅ `/53JAZ/plans/gtfs` | Merged GTFS zip (12.7 MB zipped, 80 MB unzipped). ⚠️ **Not used**: it drops `calendar.txt`, so UT3 has no service dates in it (see "Timetables" below). |
 
 ### Global (not organization-scoped)
 
@@ -96,10 +96,30 @@ Line short names (`5001`, …) are unique across all UNIR lots, so a bare line n
 | `/metrics/*`, `/debug/time` | Not useful to us. |
 | `POST /feedback` | Out of scope. |
 
+## Timetables (checked 2026-12-07)
+
+Two hub sources looked usable for timetables, and each has a problem:
+
+- **Patterns** (`/network/patterns/{id}`) for UT3 still served the previous plan `F5UJE`, inactive since 2026-11-10, while live ETAs used the active plan `G1TJK`. Its `valid_on` still ran to 31 Dec, so nothing in the data flagged it. The other four lots matched their active plans.
+- **The merged GTFS** (`/plans/gtfs`) has no `calendar.txt`. Every lot's plan defines its services in `calendar.txt` (weekday rules) plus `calendar_dates.txt` exceptions. UT3's services are only in `calendar.txt`, so in the merged feed UT3's 1,358 trips never run. Its `plans.txt` also leaves UT3 out.
+
+**What we use instead:** the per-lot active plan GTFS from `/53JAZ/plans` (`is_active`, `operation_gtfs_normalized_url`). The URLs are pre-signed and expire, so `/plans` is read again on every reload.
+- These feeds use **bare IDs**. We qualify them the way the hub does (`tmlmobilidade/go`, `modules/hub/packages/utils/src/qualified-ids`): trips and services become `[plan][agency]id`, routes and patterns `[agency]id`. All 397 live ETA trip IDs matched.
+- **Stops are pole codes** (`prg:mai:552`), our canonical stop ID. UT3 uses 5 poles that the hub's stop list doesn't have.
+- Every plan has `calendar.txt`, and the service dates are clipped to the plan's `active_from`–`active_until`. A date outside every plan returns an error. A date outside some lots' plans is reported as `lotsWithoutTimetable`.
+- In each per-lot feed, a trip ID has exactly one service. So unlike the pattern API, which groups trips that share a timetable, the trip running on a date is never ambiguous.
+- Load cost: 5 downloads, about 17.5 MB, under 1 s each; parsing takes about 1 s. Cached for 6 h.
+
+## Realtime quirks (checked 2026-12-07)
+
+- **ETAs name another lot's stop record.** About 10% of ETAs (564 of 5,448) give the `stop_id` of another lot's record of the same pole. For example, UT2 trips at Estádio do Dragão name UT1's `356504`, which no UT2 pattern contains. So ETAs are matched on **(trip ID, stop sequence)**, and only when the ETA's stop and the scheduled stop resolve to the same pole.
+- **Flat predictions.** On about 2% of trips the prediction stops increasing: from some stop on, every later stop gets the identical `eta_at`. In one case 70 stops all read +460 s, which made a bus 50 minutes down the route look 35 minutes early. Any run of 3 or more consecutive stops with an identical `eta_at` is discarded, and those departures show the timetable time.
+- **Large delays are real data.** Trips 40–65 minutes late had vehicles reporting fresh positions (10–50 s old) while running them. We show what the hub reports.
+
 ## Implications for the MCP
 
 1. **Static data**: load stops and lines once, cache them for about 1 h, and search in memory (accent-insensitive). Fetch patterns lazily per ID and cache them for about 1 h.
-2. **A full departure board** merges two sources: scheduled departures from the patterns serving the stop (`stop.pattern_ids`, filtered by `trip.valid_on` containing the date), and live ETAs from `eta/by-stop`, joined on `trip_id`. ETA alone misses every bus that is not on the road yet.
-3. **Delay** = `eta_at` minus the scheduled time for the same `trip_id` and `stop_sequence`.
+2. **A full departure board** merges two sources: scheduled calls from the per-lot plans at the pole, and live ETAs from `/eta`, joined on trip ID and stop sequence with the same-pole check. ETA alone misses every bus that is not on the road yet.
+3. **Delay** = `eta_at` minus the scheduled time for the same trip ID and stop sequence.
 4. **Vehicle positions** give a legacy stop ID and an `agency_id`. Map the pair (agency, legacy ID) to a hub stop: it is unique. The legacy ID alone is not.
 5. **Trip planning** has to be ours, because MOTIS has no Porto timetables. Direct trips come from patterns that serve both stops in order; transfers come later.

@@ -101,6 +101,28 @@ export interface HubPattern {
   version_id: string;
 }
 
+export interface HubPlan {
+  _id: string; // plan id, e.g. "G1TJK"
+  agency_id: string;
+  agency_code: string; // "UT3"
+  active_from: number; // YYYYMMDD
+  active_until: number;
+  is_active: boolean;
+  hash: string;
+  /** Pre-signed; expires. */
+  operation_gtfs_normalized_url: string;
+}
+
+export interface HubEta {
+  trip_id: string;
+  vehicle_id: string; // fleet number without the agency prefix, e.g. "1-135"
+  stop_id: string; // hub stop id
+  stop_name: string;
+  stop_sequence: number;
+  eta_seconds: number; // relative to when the hub computed it; negative = just passed
+  eta_at: number; // epoch ms
+}
+
 export interface HubGeocodeResult {
   id?: string;
   name: string;
