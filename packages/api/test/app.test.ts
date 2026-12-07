@@ -2,29 +2,33 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { haversineMeters, parseLatLon } from "../src/lib/geo.js";
 import { normalize } from "../src/lib/text.js";
-import { patternForDate } from "../src/services/patterns.js";
-import type { HubPattern } from "../src/hub/types.js";
-import { data, fixtureHub } from "./helpers.js";
+import { serviceTimeToEpoch } from "../src/lib/time.js";
+import { fixtureHub, NOW } from "./helpers.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
+
+function makeApp(extra: Record<string, unknown> = {}) {
+  const { hub, calls } = fixtureHub(extra);
+  return { app: createApp({ hub, now: () => NOW }), calls };
+}
 
 async function get(app: ReturnType<typeof createApp>, path: string): Promise<{ status: number; body: Json }> {
   const res = await app.request(path);
   return { status: res.status, body: await res.json() };
 }
 
+const brief = (d: Json) => [d.line, d.scheduledTime, d.estimatedTime, d.delayMinutes, d.serviceDate];
+
 describe("GET /stops", () => {
   it("finds by name, accent-insensitive, with context to disambiguate", async () => {
-    const app = createApp({ hub: fixtureHub().hub });
-    const { status, body } = await get(app, "/stops?query=maia%20igreja");
-    expect(status).toBe(200);
+    const { body } = await get(makeApp().app, "/stops?query=maia%20igreja");
     expect(body.stops[0].id).toBe("prg:mai:552");
     expect(body.stops[0].lots).toHaveLength(2);
   });
 
   it("lists repeated names with locality and municipality, in a stable order", async () => {
-    const app = createApp({ hub: fixtureHub().hub });
+    const { app } = makeApp();
     const a = await get(app, "/stops?query=Igreja&limit=50");
     const b = await get(app, "/stops?query=igreja&limit=50");
     const exact = a.body.stops.filter((s: Json) => s.name === "Igreja");
@@ -33,8 +37,16 @@ describe("GET /stops", () => {
     expect(b.body).toEqual(a.body);
   });
 
+  it("shows the directions departing from each stop (all lots), leaving out trips that end there", async () => {
+    const { body } = await get(makeApp().app, "/stops/prg:mai:552");
+    expect(body.stop.directions).toEqual([
+      { line: "6012", headsign: "Areosa (via Maia)" },
+      { line: "7001", headsign: "Valongo (Centro) (via Maia)" },
+    ]);
+  });
+
   it("filters by municipality and rejects unknown ones", async () => {
-    const app = createApp({ hub: fixtureHub().hub });
+    const { app } = makeApp();
     const ok = await get(app, "/stops?query=igreja&municipality=maia");
     expect(ok.body.stops.every((s: Json) => s.municipality === "Maia")).toBe(true);
     const bad = await get(app, "/stops?query=igreja&municipality=Lisboa");
@@ -43,8 +55,7 @@ describe("GET /stops", () => {
   });
 
   it("searches near coordinates, sorted by distance", async () => {
-    const app = createApp({ hub: fixtureHub().hub });
-    const { body } = await get(app, "/stops?near=41.229525,-8.620803&radius=300");
+    const { body } = await get(makeApp().app, "/stops?near=41.229525,-8.620803&radius=300");
     expect(body.place).toMatchObject({ source: "coordinates", latitude: 41.229525 });
     expect(body.stops[0]).toMatchObject({ id: "prg:mai:552", distanceM: 0 });
     const d = body.stops.map((s: Json) => s.distanceM);
@@ -57,8 +68,7 @@ describe("GET /stops", () => {
       { name: "Maia (Igreja)", lat: 41.2295, lon: -8.6208, areas: [{ name: "Cidade da Maia", adminLevel: 8, default: true }] },
       { name: "Igreja de Perafita", lat: 41.232, lon: -8.696 },
     ];
-    const { hub, calls } = fixtureHub({ "/motis/geocode": geocode });
-    const app = createApp({ hub });
+    const { app, calls } = makeApp({ "/motis/geocode": geocode });
     const { body } = await get(app, "/stops?near=Igreja%20da%20Maia&radius=200");
     expect(body.place).toMatchObject({ name: "Maia (Igreja)", area: "Cidade da Maia", source: "geocoder" });
     expect(body.otherPlaces.map((p: Json) => p.name)).toEqual(["Igreja de Perafita"]);
@@ -67,7 +77,7 @@ describe("GET /stops", () => {
   });
 
   it("needs a query or near", async () => {
-    const { status, body } = await get(createApp({ hub: fixtureHub().hub }), "/stops");
+    const { status, body } = await get(makeApp().app, "/stops");
     expect(status).toBe(400);
     expect(body.error.code).toBe("MISSING_QUERY");
   });
@@ -75,7 +85,7 @@ describe("GET /stops", () => {
 
 describe("GET /stops/:stop", () => {
   it("accepts a pole id or any of its hub ids, and rejects names", async () => {
-    const app = createApp({ hub: fixtureHub().hub });
+    const { app } = makeApp();
     expect((await get(app, "/stops/prg:mai:552")).body.stop.id).toBe("prg:mai:552");
     expect((await get(app, "/stops/146334")).body.stop.id).toBe("prg:mai:552");
     const bad = await get(app, `/stops/${encodeURIComponent("Maia (Igreja)")}`);
@@ -84,9 +94,73 @@ describe("GET /stops/:stop", () => {
   });
 });
 
+describe("GET /stops/:stop/departures", () => {
+  it("merges live ETAs into the timetable, from now on, incl. trips past midnight", async () => {
+    const { body } = await get(makeApp().app, "/stops/prg:mat:229/departures");
+    expect(body.after).toBe("2026-12-07T08:00:00+00:00");
+    expect(body.realtimeAvailable).toBe(true);
+    expect(body.departures.map(brief)).toEqual([
+      ["5001", "08:30", "08:33", 3, "2026-12-07"],
+      ["5001", "00:10", null, null, "2026-12-07"], // 24:10 on the 7th's service
+    ]);
+    expect(body.departures[0]).toMatchObject({
+      tripId: "[6SZUY][KJTOU]A-U:5001:0:1:0755",
+      vehicleId: "1-205",
+      realtime: true,
+      hubStopId: "281263",
+      headsign: "Sete Bicas (Metro)",
+      lot: "UT1",
+    });
+    expect(body.unmatchedRealtime.map((u: Json) => u.tripId)).toEqual(["[6SZUY][KJTOU]A-U:9999:0:1:0800"]);
+  });
+
+  it("matches an ETA that names another lot's record of the same pole, and reports arrivals separately", async () => {
+    const { body } = await get(makeApp().app, "/stops/prg:mai:552/departures");
+    expect(body.departures.map(brief)).toEqual([["7001", "08:12", "08:15", 3, "2026-12-07"]]);
+    // The departure carries the UT2 record of the pole, not the UT1 one the ETA named.
+    expect(body.departures[0]).toMatchObject({ hubStopId: "146334", lot: "UT2" });
+    expect(body.arrivalsOnly).toBe(1); // 6012 07:30 ends here at 08:05
+    expect(body.unmatchedRealtime).toEqual([]);
+  });
+
+  it("uses the holiday service on 8 Dec and keeps the trip from the night before", async () => {
+    const { body } = await get(makeApp().app, "/stops/prg:mat:229/departures?date=2026-12-08");
+    expect(body.realtimeAvailable).toBe(false);
+    expect(body.departures.map(brief)).toEqual([
+      ["5001", "00:10", null, null, "2026-12-07"],
+      ["5001", "09:35", null, null, "2026-12-08"],
+    ]);
+  });
+
+  it("filters by line, and says when a line does not call at the stop", async () => {
+    const { app } = makeApp();
+    const ok = await get(app, "/stops/prg:mai:552/departures?line=7001&after=00:00");
+    expect(ok.body.departures.map((d: Json) => d.line)).toEqual(["7001"]);
+    const bad = await get(app, "/stops/prg:mai:552/departures?line=5001");
+    expect(bad.status).toBe(404);
+    expect(bad.body.error.code).toBe("LINE_NOT_AT_STOP");
+  });
+
+  it("reports which lots have a timetable, and refuses dates no plan covers", async () => {
+    const { app } = makeApp();
+    const { body } = await get(app, "/stops/prg:mat:229/departures");
+    expect(body.timetable.lots.map((l: Json) => `${l.lot}:${l.planId}`)).toEqual(["UT1:6SZUY", "UT2:FR6KW"]);
+    expect(body.timetable.lotsWithoutTimetable).toEqual(["UT3", "UT4", "UT5", "UT6"]);
+    const out = await get(app, "/stops/prg:mat:229/departures?date=2027-01-05");
+    expect(out.status).toBe(400);
+    expect(out.body.error.code).toBe("DATE_OUTSIDE_TIMETABLE");
+  });
+
+  it("only takes stop ids", async () => {
+    const { status, body } = await get(makeApp().app, "/stops/Cruz%20de%20Pau/departures");
+    expect(status).toBe(400);
+    expect(body.error.code).toBe("INVALID_STOP_ID");
+  });
+});
+
 describe("GET /lines", () => {
   it("finds by exact number first, then prefix", async () => {
-    const app = createApp({ hub: fixtureHub().hub });
+    const { app } = makeApp();
     const { body } = await get(app, "/lines?query=5001");
     expect(body.lines[0]).toMatchObject({ id: "5001", lot: "UT1", hubLineId: "[KJTOU]5001" });
     const prefix = await get(app, "/lines?query=50");
@@ -94,59 +168,55 @@ describe("GET /lines", () => {
   });
 
   it("finds by place served", async () => {
-    const app = createApp({ hub: fixtureHub().hub });
-    const { body } = await get(app, "/lines?query=angeiras");
+    const { body } = await get(makeApp().app, "/lines?query=angeiras");
     expect(body.lines.map((l: Json) => l.id)).toContain("5001");
   });
 });
 
 describe("GET /lines/:line", () => {
-  it("returns directions with ordered pole ids, and reports patterns the hub lacks", async () => {
-    const app = createApp({ hub: fixtureHub().hub });
-    const { status, body } = await get(app, "/lines/5001?date=2026-12-08");
+  it("returns each direction's ordered stops and its service on the date", async () => {
+    const { status, body } = await get(makeApp().app, "/lines/5001?date=2026-12-07");
     expect(status).toBe(200);
-    expect(body.unavailablePatterns).toEqual(["[KJTOU]rt:5001:0:2"]); // not in the fixtures -> hub 404
     const [dir] = body.directions;
-    expect(dir).toMatchObject({ patternId: "[KJTOU]rt:5001:0:1", direction: 0, headsign: "Sete Bicas (Metro) (via Angeiras)", runsOnDate: true });
-    expect(dir.tripsOnDate).toBe(4);
-    const seqs = dir.stops.map((s: Json) => s.sequence);
-    expect(seqs).toEqual([...seqs].sort((a: number, b: number) => a - b));
-    expect(dir.stops.every((s: Json) => /^prg:[a-z]{3}:\d+$/.test(s.stopId))).toBe(true);
-    expect(dir.stops.find((s: Json) => s.hubStopId === "281263").stopId).toBe("prg:mat:229");
+    expect(dir).toMatchObject({ patternId: "[KJTOU]rt:5001:0:1", direction: 0, headsign: "Sete Bicas (Metro)", runsOnDate: true, tripsOnDate: 2 });
+    expect(dir.stops.map((s: Json) => s.stopId)).toEqual(["prg:mat:839", "prg:mat:200", "prg:mat:229", "prg:mat:857"]);
+    expect(dir.stops[2]).toMatchObject({ name: "Cruz De Pau", known: true, distance: 9.1 });
+    expect(dir.nextServiceDate).toBe("2026-12-07");
   });
 
-  it("counts only the trips running on the date (Dec 8 is a public holiday)", async () => {
-    const app = createApp({ hub: fixtureHub().hub });
-    const { body } = await get(app, "/lines/5001?date=2026-12-07");
-    expect(body.directions[0]).toMatchObject({ runsOnDate: true, tripsOnDate: 0 });
+  it("counts the holiday's trips", async () => {
+    const { body } = await get(makeApp().app, "/lines/5001?date=2026-12-08");
+    expect(body.directions[0]).toMatchObject({ runsOnDate: true, tripsOnDate: 1 });
   });
 
   it("404s an unknown line and 400s a bad date", async () => {
-    const app = createApp({ hub: fixtureHub().hub });
+    const { app } = makeApp();
     expect((await get(app, "/lines/9999")).body.error.code).toBe("LINE_NOT_FOUND");
     expect((await get(app, "/lines/5001?date=2026-02-30")).body.error.code).toBe("INVALID_DATE");
   });
 });
 
-describe("patternForDate", () => {
-  const [p] = data<HubPattern[]>("pattern-KJTOU-5001-0-1.json");
-  const v = (id: string, days: number[], tripIds: string[][]): HubPattern => ({
-    ...p!,
-    version_id: id,
-    valid_on: days,
-    trips: tripIds.map((t) => ({ trip_ids: t, service_ids: [], valid_on: days, schedule: [] })),
+describe("GET /lines/:line/schedule", () => {
+  it("lists departures from the first stop, or from a given stop", async () => {
+    const { app } = makeApp();
+    const first = await get(app, "/lines/5001/schedule?date=2026-12-07");
+    expect(first.body.directions[0].stop).toEqual({ id: "prg:mat:839", name: "Caçadores" });
+    expect(first.body.directions[0].trips.map((t: Json) => [t.time, t.endTime])).toEqual([
+      ["07:55", "08:50"],
+      ["23:50", "00:30"],
+    ]);
+    const atStop = await get(app, "/lines/5001/schedule?date=2026-12-07&stop=prg:mat:229");
+    expect(atStop.body.directions[0].trips.map((t: Json) => t.time)).toEqual(["08:30", "00:10"]);
   });
 
-  it("merges trips of all versions valid on the date, de-duplicated", () => {
-    const r = patternForDate([v("b", [20261208], [["t1"], ["t2"]]), v("a", [20261208], [["t2"], ["t3"]])], "2026-12-08")!;
-    expect(r.version.version_id).toBe("a");
-    expect(r.trips.map((t) => t.trip_ids[0])).toEqual(["t2", "t3", "t1"]);
-  });
-
-  it("falls back to the latest version, with no trips, when none runs", () => {
-    const r = patternForDate([v("a", [20261101], [["t1"]]), v("b", [20261201], [["t2"]])], "2026-12-25")!;
-    expect(r).toMatchObject({ runsOnDate: false, trips: [] });
-    expect(r.version.version_id).toBe("b");
+  it("filters by direction and leaves out directions that only end at the stop", async () => {
+    const { app } = makeApp();
+    const both = await get(app, "/lines/6012/schedule?date=2026-12-07");
+    expect(both.body.directions.map((d: Json) => d.direction)).toEqual([0, 1]);
+    const one = await get(app, "/lines/6012/schedule?date=2026-12-07&direction=1");
+    expect(one.body.directions.map((d: Json) => d.headsign)).toEqual(["Areosa (via Maia)"]);
+    const atMaia = await get(app, "/lines/6012/schedule?date=2026-12-07&stop=prg:mai:552");
+    expect(atMaia.body.directions.map((d: Json) => d.direction)).toEqual([1]);
   });
 });
 
@@ -156,5 +226,10 @@ describe("lib", () => {
     expect(parseLatLon("41.18, -8.66")).toEqual({ lat: 41.18, lon: -8.66 });
     expect(parseLatLon("Hospital Pedro Hispano")).toBeNull();
     expect(Math.round(haversineMeters(41.1797, -8.6731, 41.1797, -8.6631))).toBe(837);
+  });
+
+  it("puts service times past 24:00 on the next day, across DST", () => {
+    expect(new Date(serviceTimeToEpoch("2026-12-07", "24:10:00")).toISOString()).toBe("2026-12-08T00:10:00.000Z");
+    expect(new Date(serviceTimeToEpoch("2026-07-01", "25:00:30")).toISOString()).toBe("2026-07-02T00:00:30.000Z"); // WEST
   });
 });

@@ -1,6 +1,7 @@
 /**
  * A cached async value with a TTL. Concurrent callers share one in-flight load.
- * A failed load is not cached; if a previous value exists it is served stale instead.
+ * A failed load is not cached; if a previous value exists it is served stale instead, unless `serveStale` is false
+ * (realtime data, where an old value is worse than none).
  */
 export class Cached<T> {
   private value?: { at: number; data: T };
@@ -10,6 +11,7 @@ export class Cached<T> {
     private readonly load: () => Promise<T>,
     private readonly ttlMs: number,
     private readonly now: () => number = Date.now,
+    private readonly serveStale = true,
   ) {}
 
   async get(): Promise<T> {
@@ -21,7 +23,7 @@ export class Cached<T> {
           return data;
         })
         .catch((err: unknown) => {
-          if (this.value) return this.value.data;
+          if (this.value && this.serveStale) return this.value.data;
           throw err;
         })
         .finally(() => {

@@ -3,17 +3,24 @@ import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { HubApiError, HubClient } from "./hub/client.js";
 import { AppError, badRequest } from "./lib/errors.js";
-import { resolveDate } from "./lib/time.js";
+import { isTime, lisbonNow, resolveDate } from "./lib/time.js";
+import { dateToInt, DepartureService } from "./services/departures.js";
+import { GtfsStore } from "./services/gtfs.js";
 import { LineService } from "./services/lines.js";
 import { resolveStopId } from "./services/network-index.js";
 import { NetworkService } from "./services/network.js";
-import { PatternStore } from "./services/patterns.js";
+import { EtaStore } from "./services/realtime.js";
+import { stopDirections } from "./services/stop-directions.js";
 
 export interface AppDeps {
   hub?: HubClient;
   /** Optional shared secret; when set, requests must send `Authorization: Bearer <token>`. */
   apiToken?: string;
+  /** Clock, for tests. */
+  now?: () => number;
 }
+
+const timeParam = z.string().refine(isTime, "Expected HH:mm").optional();
 
 const validationHook = (result: { success: boolean; error?: unknown }, c: Context) => {
   if (!result.success) {
@@ -22,9 +29,9 @@ const validationHook = (result: { success: boolean; error?: unknown }, c: Contex
   }
 };
 
-function date(input: string | undefined): string {
+function date(input: string | undefined, now: number): string {
   try {
-    return resolveDate(input);
+    return resolveDate(input, now);
   } catch (e) {
     throw badRequest("INVALID_DATE", (e as Error).message);
   }
@@ -33,8 +40,11 @@ function date(input: string | undefined): string {
 export function createApp(deps: AppDeps = {}) {
   const hub = deps.hub ?? new HubClient();
   const network = new NetworkService(hub);
-  const patterns = new PatternStore(hub);
-  const lines = new LineService(network, patterns);
+  const gtfs = new GtfsStore(hub, async () => (await network.get()).lotByAgency);
+  const lines = new LineService(network, gtfs);
+  const departures = new DepartureService(network, gtfs, new EtaStore(hub));
+  const now = deps.now ?? Date.now;
+  const today = () => dateToInt(lisbonNow(now()).date);
 
   const app = new Hono();
 
@@ -80,14 +90,36 @@ export function createApp(deps: AppDeps = {}) {
     ),
     async (c) => {
       const q = c.req.valid("query");
-      return c.json(await network.searchStops({ query: q.query, municipality: q.municipality, near: q.near, radiusM: q.radius, limit: q.limit }));
+      const result = await network.searchStops({ query: q.query, municipality: q.municipality, near: q.near, radiusM: q.radius, limit: q.limit });
+      const dirs = stopDirections(await gtfs.get(), result.stops, today());
+      return c.json({ ...result, stops: result.stops.map((s) => ({ ...s, directions: dirs.get(s.id) ?? [] })) });
     },
   );
 
   app.get("/stops/:stop", async (c) => {
     const index = await network.get();
-    return c.json({ stop: resolveStopId(index, c.req.param("stop")) });
+    const stop = resolveStopId(index, c.req.param("stop"));
+    const dirs = stopDirections(await gtfs.get(), [stop], today());
+    return c.json({ stop: { ...stop, directions: dirs.get(stop.id) ?? [] } });
   });
+
+  app.get(
+    "/stops/:stop/departures",
+    zValidator(
+      "query",
+      z.object({
+        date: z.string().optional(),
+        after: timeParam,
+        line: z.string().optional(),
+        limit: z.coerce.number().int().min(1).max(100).optional(),
+      }),
+      validationHook,
+    ),
+    async (c) => {
+      const q = c.req.valid("query");
+      return c.json(await departures.board(c.req.param("stop"), date(q.date, now()), { after: q.after, line: q.line, limit: q.limit, now: now() }));
+    },
+  );
 
   // ---- lines ----
 
@@ -108,8 +140,21 @@ export function createApp(deps: AppDeps = {}) {
     },
   );
 
+  app.get(
+    "/lines/:line/schedule",
+    zValidator(
+      "query",
+      z.object({ date: z.string().optional(), direction: z.coerce.number().int().min(0).max(1).optional(), stop: z.string().optional() }),
+      validationHook,
+    ),
+    async (c) => {
+      const q = c.req.valid("query");
+      return c.json(await departures.lineSchedule(c.req.param("line"), date(q.date, now()), { direction: q.direction, stop: q.stop }));
+    },
+  );
+
   app.get("/lines/:line", zValidator("query", z.object({ date: z.string().optional() }), validationHook), async (c) => {
-    return c.json(await lines.detail(c.req.param("line"), date(c.req.valid("query").date)));
+    return c.json(await lines.detail(c.req.param("line"), date(c.req.valid("query").date, now())));
   });
 
   return app;

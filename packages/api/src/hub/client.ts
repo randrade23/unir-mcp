@@ -44,6 +44,13 @@ export class HubClient {
     return this.get<T>(`/${encodeURIComponent(this.organizationId)}${path}`);
   }
 
+  /** GET an absolute URL the hub handed out (e.g. a pre-signed GTFS download). */
+  async binaryUrl(url: string, timeoutMs = 120_000): Promise<Uint8Array> {
+    const res = await this.fetchImpl(url, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) throw new HubApiError(502, `GTFS download failed: HTTP ${res.status}`, new URL(url).pathname);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+
   /** GET a global path (not organization-scoped), e.g. `/motis/geocode?…`. */
   async get<T>(path: string): Promise<T> {
     const url = this.baseUrl + path;

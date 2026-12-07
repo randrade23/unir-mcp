@@ -1,27 +1,156 @@
 import { readFileSync } from "node:fs";
+import { strToU8, zipSync } from "fflate";
 import { HubClient } from "../src/hub/client.js";
-import type { HubEnvelope } from "../src/hub/types.js";
+import type { HubEnvelope, HubEta, HubPlan } from "../src/hub/types.js";
 
 export const fixture = <T>(name: string): T => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8")) as T;
 export const data = <T>(name: string): T => fixture<HubEnvelope<T>>(name).data;
+
+/** Monday 2026-12-07 08:00 in Lisbon (WET = UTC). 2026-12-08 is a public holiday. */
+export const NOW = Date.parse("2026-12-07T08:00:00Z");
+export const at = (hhmm: string, day = "2026-12-07") => Date.parse(`${day}T${hhmm}:00Z`);
+
+const csv = (rows: string[][]) => rows.map((r) => r.join(",")).join("\n") + "\n";
+
+/**
+ * Two synthetic lot plans on real poles from the stop fixture:
+ * - UT1 (KJTOU, plan 6SZUY): calendar.txt weekday/Saturday services, swapped on the 8 Dec holiday by calendar_dates;
+ *   line 5001 incl. a trip past midnight; line 6012 one way through Maia (Igreja), the other way ending there.
+ * - UT2 (1H6XC, plan FR6KW): calendar.txt only; line 7001 through Maia (Igreja), the pole UT1 also serves.
+ */
+export const PLAN_FILES: Record<string, Record<string, string>> = {
+  "6SZUY": {
+    "calendar.txt": csv([
+      ["service_id", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "start_date", "end_date"],
+      ["A-U", "1", "1", "1", "1", "1", "0", "0", "20260901", "20270831"],
+      ["A-S", "0", "0", "0", "0", "0", "1", "0", "20260901", "20270831"],
+    ]),
+    "calendar_dates.txt": csv([
+      ["service_id", "date", "exception_type"],
+      ["A-U", "20261208", "2"],
+      ["A-S", "20261208", "1"],
+    ]),
+    "routes.txt": csv([
+      ["route_id", "route_short_name", "route_long_name"],
+      ["ln:5001:0", "5001", "Perafita - Sete Bicas"],
+      ["ln:6012:0", "6012", "Castêlo da Maia - Areosa"],
+    ]),
+    "trips.txt": csv([
+      ["route_id", "service_id", "trip_id", "trip_headsign", "trip_short_name", "direction_id", "shape_id", "pattern_id"],
+      ["ln:5001:0", "A-U", "A-U:5001:0:1:0755", "Sete Bicas (Metro)", "5001", "0", "rt:5001:0:1", "rt:5001:0:1"],
+      ["ln:5001:0", "A-U", "A-U:5001:0:1:2350", "Sete Bicas (Metro)", "5001", "0", "rt:5001:0:1", "rt:5001:0:1"],
+      ["ln:5001:0", "A-S", "A-S:5001:0:1:0900", "Sete Bicas (Metro)", "5001", "0", "rt:5001:0:1", "rt:5001:0:1"],
+      ["ln:6012:0", "A-U", "A-U:6012:0:2:0700", "Areosa (via Maia)", "6012", "1", "rt:6012:0:2", "rt:6012:0:2"],
+      ["ln:6012:0", "A-U", "A-U:6012:0:1:0730", "Castêlo da Maia", "6012", "0", "rt:6012:0:1", "rt:6012:0:1"],
+    ]),
+    "stop_times.txt": csv([
+      ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence", "shape_dist_traveled"],
+      ["A-U:5001:0:1:0755", "07:55:00", "07:55:00", "prg:mat:839", "1", "0.0"],
+      ["A-U:5001:0:1:0755", "07:58:00", "07:58:00", "prg:mat:200", "2", "0.2"],
+      ["A-U:5001:0:1:0755", "08:30:00", "08:30:00", "prg:mat:229", "3", "9.1"],
+      ["A-U:5001:0:1:0755", "08:50:00", "08:50:00", "prg:mat:857", "4", "14.0"],
+      ["A-U:5001:0:1:2350", "23:50:00", "23:50:00", "prg:mat:839", "1", "0.0"],
+      ["A-U:5001:0:1:2350", "23:55:00", "23:55:00", "prg:mat:200", "2", "0.2"],
+      ["A-U:5001:0:1:2350", "24:10:00", "24:10:00", "prg:mat:229", "3", "9.1"],
+      ["A-U:5001:0:1:2350", "24:30:00", "24:30:00", "prg:mat:857", "4", "14.0"],
+      ["A-S:5001:0:1:0900", "09:00:00", "09:00:00", "prg:mat:839", "1", "0.0"],
+      ["A-S:5001:0:1:0900", "09:03:00", "09:03:00", "prg:mat:200", "2", "0.2"],
+      ["A-S:5001:0:1:0900", "09:35:00", "09:35:00", "prg:mat:229", "3", "9.1"],
+      ["A-S:5001:0:1:0900", "09:55:00", "09:55:00", "prg:mat:857", "4", "14.0"],
+      ["A-U:6012:0:2:0700", "07:00:00", "07:00:00", "prg:mai:518", "1", "0.0"],
+      ["A-U:6012:0:2:0700", "07:14:00", "07:14:00", "prg:mai:552", "2", "3.5"],
+      ["A-U:6012:0:2:0700", "08:00:00", "08:00:00", "prg:mat:857", "3", "12.0"],
+      ["A-U:6012:0:1:0730", "07:30:00", "07:30:00", "prg:mat:857", "1", "0.0"],
+      ["A-U:6012:0:1:0730", "08:05:00", "08:05:00", "prg:mai:552", "2", "8.5"],
+    ]),
+  },
+  FR6KW: {
+    "calendar.txt": csv([
+      ["service_id", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "start_date", "end_date"],
+      ["4200", "1", "1", "1", "1", "1", "0", "0", "20261101", "20261231"],
+    ]),
+    "routes.txt": csv([
+      ["route_id", "route_short_name", "route_long_name"],
+      ["ln:7001:0", "7001", "Maia - Valongo"],
+    ]),
+    "trips.txt": csv([
+      ["route_id", "service_id", "trip_id", "trip_headsign", "trip_short_name", "direction_id", "shape_id", "pattern_id"],
+      ["ln:7001:0", "4200", "4200:7001:0:2:0800", "Valongo (Centro) (via Maia)", "7001", "1", "rt:7001:0:2", "rt:7001:0:2"],
+    ]),
+    "stop_times.txt": csv([
+      ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence", "shape_dist_traveled"],
+      ["4200:7001:0:2:0800", "08:00:00", "08:00:00", "prg:mai:518", "1", "0.0"],
+      ["4200:7001:0:2:0800", "08:12:00", "08:12:00", "prg:mai:552", "2", "2.0"],
+      ["4200:7001:0:2:0800", "08:40:00", "08:40:00", "prg:mat:857", "3", "15.0"],
+    ]),
+  },
+};
+
+export const PLANS: HubPlan[] = [
+  plan("6SZUY", "KJTOU", "UT1", 20261201, 20261231, true),
+  plan("FR6KW", "1H6XC", "UT2", 20261111, 20261231, true),
+  plan("OLD01", "KJTOU", "UT1", 20260724, 20261130, false), // inactive: never loaded
+];
+
+function plan(id: string, agency: string, code: string, from: number, until: number, active: boolean): HubPlan {
+  return {
+    _id: id,
+    agency_id: agency,
+    agency_code: code,
+    active_from: from,
+    active_until: until,
+    is_active: active,
+    hash: id,
+    operation_gtfs_normalized_url: `https://storage.test/plans/${id}.zip?sig=x`,
+  };
+}
+
+const eta = (trip: string, stop: string, seq: number, hhmm: string, vehicle = "1-100"): HubEta => ({
+  trip_id: trip,
+  vehicle_id: vehicle,
+  stop_id: stop,
+  stop_name: "",
+  stop_sequence: seq,
+  eta_seconds: (at(hhmm) - NOW) / 1000,
+  eta_at: at(hhmm),
+});
+
+/** Live ETAs at NOW. */
+export const ETAS: HubEta[] = [
+  // 5001 07:55 is 3 min late at Cruz de Pau (hub stop 281263, seq 3).
+  eta("[6SZUY][KJTOU]A-U:5001:0:1:0755", "281263", 3, "08:33", "1-205"),
+  eta("[6SZUY][KJTOU]A-U:5001:0:1:0755", "556843", 4, "08:53", "1-205"),
+  // A UT2 trip whose ETA names UT1's record (106736) of the shared Maia (Igreja) pole: must still match.
+  eta("[FR6KW][1H6XC]4200:7001:0:2:0800", "106736", 2, "08:15", "13613"),
+  // A trip the timetable doesn't have: reported as unmatched, never merged.
+  eta("[6SZUY][KJTOU]A-U:9999:0:1:0800", "281263", 5, "08:20", "1-999"),
+];
+
+const HTML_404 = "<!DOCTYPE html><html><head><title>GO | 404 Not Found</title></head></html>";
 
 const ROUTES: Record<string, string> = {
   "/53JAZ/agencies": "agencies.json",
   "/53JAZ/network/stops": "stops.json",
   "/53JAZ/network/lines": "lines.json",
-  "/53JAZ/network/patterns/[KJTOU]rt:5001:0:1": "pattern-KJTOU-5001-0-1.json",
 };
 
-const HTML_404 = "<!DOCTYPE html><html><head><title>GO | 404 Not Found</title></head></html>";
-
-/** A HubClient whose fetch serves recorded fixtures; unknown paths get the hub's HTML 404. */
+/** A HubClient whose fetch serves recorded fixtures and the synthetic plans; unknown paths get the hub's HTML 404. */
 export function fixtureHub(extra: Record<string, unknown> = {}): { hub: HubClient; calls: string[] } {
   const calls: string[] = [];
+  const json = (d: unknown) => Response.json({ data: d, error: null, status_code: "200", generated_at: null, timestamp: 0 });
   const fetchImpl = (async (input: string | URL | Request) => {
     const url = new URL(String(input));
+    if (url.host === "storage.test") {
+      const id = url.pathname.replace(/^\/plans\/|\.zip$/g, "");
+      const files = PLAN_FILES[id];
+      if (!files) return new Response("no", { status: 403 });
+      return new Response(zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)]))));
+    }
     const path = decodeURIComponent(url.pathname.replace(/^\/hub\/api\/v1/, ""));
     calls.push(path + url.search);
-    if (path in extra) return Response.json({ data: extra[path], error: null, status_code: "200", generated_at: null, timestamp: 0 });
+    if (path in extra) return json(extra[path]);
+    if (path === "/53JAZ/plans") return json(PLANS);
+    if (path === "/53JAZ/eta") return json(ETAS);
     const file = ROUTES[path];
     if (!file) return new Response(HTML_404, { status: 404, headers: { "content-type": "text/html" } });
     return new Response(readFileSync(new URL(`./fixtures/${file}`, import.meta.url)), { headers: { "content-type": "application/json" } });
