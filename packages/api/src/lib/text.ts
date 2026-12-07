@@ -1,11 +1,19 @@
-/** Lowercase, accent-free, punctuation collapsed to single spaces. */
+/**
+ * Portuguese connecting words that names use inconsistently ("Estação de Rio Tinto" / "Rio Tinto (Estação)").
+ * Articles (a, o, as, os) are kept: alone they are also letters in names like "Bloco A".
+ */
+const STOP_WORDS = new Set(["de", "da", "do", "das", "dos", "e"]);
+
+/** Lowercase, accent-free, punctuation collapsed to single spaces, stop words dropped. */
 export function normalize(s: string): string {
   return s
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
-    .trim();
+    .split(" ")
+    .filter((w) => w && !STOP_WORDS.has(w))
+    .join(" ");
 }
 
 /**

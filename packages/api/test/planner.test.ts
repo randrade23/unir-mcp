@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import { eta, fixtureHub, NOW, PLANNER_PLANS } from "./helpers.js";
+import { lisbonToEpoch } from "../src/lib/time.js";
+import { buildTimetable, type GtfsFiles } from "../src/services/gtfs.js";
+import { buildNetworkIndex } from "../src/services/network-index.js";
+import { buildRoutingNetwork, type Endpoint, raptor, type RawLeg } from "../src/services/planner.js";
+import { data, eta, fixtureHub, NOW, PLAN_FILES, PLANNER_PLANS } from "./helpers.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -77,6 +81,45 @@ describe("GET /plan", () => {
     expect(first.legs[0]).toMatchObject({ mode: "walk", to: { stopId: "prg:mat:111" } });
     expect(first.legs[1]).toMatchObject({ mode: "bus", line: "9101", departureTime: "08:00" });
     expect(first.leaveTime < "08:00").toBe(true);
+  });
+
+  it("passes on that a geocoded place matched only part of its name", async () => {
+    // Only "Cruz" is in the answer: "Largo" is not, so the place may be the wrong one.
+    const geocode = [{ name: "Cruz", lat: 41.2534, lon: -8.7068, areas: [{ name: "Perafita", adminLevel: 8, default: true }] }];
+    const { body } = await plan("from=Largo%20da%20Cruz&to=prg:mai:518&after=07:55", { "/motis/geocode": geocode });
+    expect(body.from).toMatchObject({ type: "place", name: "Cruz", source: "geocoder", partialMatch: true });
+    const exact = await plan("from=Cruz&to=prg:mai:518&after=07:55", { "/motis/geocode": geocode });
+    expect(exact.body.from.partialMatch).toBeUndefined();
+  });
+
+  describe("backups", () => {
+    it("lists the slower buses that leave before an option, which the best options hide", async () => {
+      const { status, body } = await plan("from=prg:mat:111&to=prg:mai:518&date=2026-12-10&after=18:30");
+      expect(status).toBe(200);
+      expect(body.itineraries.map((i: Json) => [i.leaveTime, i.arriveTime, i.buses])).toEqual([
+        ["18:43", "18:50", 1],
+        ["19:08", "19:15", 1],
+      ]);
+      // Boarded at Cruz itself, not by walking to the stop before it to catch the same bus two minutes earlier.
+      expect(legsOf(body.itineraries[0])).toEqual(["9201@prg:mat:111>prg:mai:518 18:43-18:50"]);
+      // Every bus one could board before the 18:43 that still gets there before waiting for the 19:08 would, each with
+      // its best ways on: the 9205 although the 9202 is better, since either may run late. From the 9202, change and
+      // arrive earlier, or stay on. Not the 18:31 9203: arriving at 19:30, it is worse than waiting for the 19:08. Nor
+      // the 18:43's own bus, caught at Usf Dunas or changed onto at Vilar do Senhor (18:46 -> 18:50): no backup if
+      // that bus runs late; the change to the 9204 is.
+      expect(body.backups.map((b: Json) => [b.backupFor, b.leaveTime, b.arriveTime, b.buses, legsOf(b)])).toEqual([
+        [0, "18:33", "18:59", 1, ["9205@prg:mat:111>prg:mai:518 18:33-18:59"]],
+        [0, "18:35", "18:52", 2, ["9202@prg:mat:111>prg:mat:200 18:35-18:40", "9204@prg:mat:200>prg:mai:518 18:44-18:52"]],
+        [0, "18:35", "18:58", 1, ["9202@prg:mat:111>prg:mai:518 18:35-18:58"]],
+      ]);
+    });
+
+    it("is empty when no option hides an earlier bus", async () => {
+      const { body } = await plan("from=prg:mat:111&to=prg:mai:518&after=07:30");
+      expect(body.itineraries).toHaveLength(4);
+      expect(body.backups).toEqual([]);
+    });
+
   });
 
   describe("with live times", () => {
@@ -194,5 +237,24 @@ describe("GET /alerts", () => {
     const byStop = await alerts("?stop=prg:mai:552");
     expect(byStop.stop).toEqual({ stopId: "prg:mai:552", name: "Maia (Igreja)" });
     expect(ids(byStop)).toEqual(["A3", "A5", "A2"]);
+  });
+});
+
+describe("raptor", () => {
+  const index = buildNetworkIndex(data("agencies.json"), data("stops.json"), data("lines.json"));
+  const t = buildTimetable([{ ref: { planId: "PLANR", agencyId: "OP1VZ", lot: "UT3", activeFrom: 20261201, activeUntil: 20261231 }, files: PLAN_FILES.PLANR as GtfsFiles }]);
+  const net = buildRoutingNetwork(t, index, "2026-12-10");
+  const at = (stop: string) => net.stopIndex.get(stop)!;
+
+  it("waits for a bus at the origin rather than walking to its stop before to catch it earlier", () => {
+    // From Cruz, or Usf Dunas 141 m away (183 m, 153 s on foot), where the 18:43 9201 calls first, at 18:41.
+    const origin: Endpoint = new Map([[at("prg:mat:111"), [0, 0]], [at("prg:mat:507"), [153, 183]]]);
+    const dest: Endpoint = new Map([[at("prg:mai:518"), [0, 0]]]);
+    const t0 = lisbonToEpoch("2026-12-10", "18:36") / 1000;
+    const [first] = raptor(net, origin, dest, t0, 1);
+    const bus = first!.legs.find((l) => l.kind === "bus") as Extract<RawLeg, { kind: "bus" }>;
+    expect(net.routes[bus.route]!.trips[bus.trip]!.trip.id).toBe("[PLANR][OP1VZ]B:9201:1843");
+    expect(net.stopIds[net.routes[bus.route]!.stops[bus.boardPos]!]).toBe("prg:mat:111");
+    expect(first!.legs[0]).toMatchObject({ kind: "access", to: at("prg:mat:111"), walkM: 0 });
   });
 });

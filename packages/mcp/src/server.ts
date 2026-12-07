@@ -49,7 +49,8 @@ export function createServer(api: ApiClient): McpServer {
         "(\"prg:xxx:n\"), name, locality, parish, municipality, coordinates, the lines serving it and the directions (line + headsign) " +
         "departing from it. Many names repeat across the network, and stops on opposite sides of a road share name and lines: use " +
         "locality/municipality and the directions to pick the right one. With near, results are within radius and sorted by distance; when near is a place " +
-        "name it is geocoded, and the response shows the place used (place) and other matches (otherPlaces); pass \"lat,lon\" to be exact.",
+        "name it is geocoded, and the response shows the place used (place) and other matches (otherPlaces); pass \"lat,lon\" to be exact. " +
+        "place.partialMatch: true means no geocoded answer had every word of near: check the place's name and area before trusting it.",
       inputSchema: {
         query: z.string().optional().describe('Stop name or part of it, accents/case ignored (e.g. "Maia Igreja"). A stop id also works.'),
         municipality: z.string().optional().describe('Only stops in this municipality, e.g. "Matosinhos".'),
@@ -171,7 +172,7 @@ export function createServer(api: ApiClient): McpServer {
 
   const ENDPOINT_DESC =
     'A stop id from find_stops ("prg:mai:552"; nearby stops within a short walk count too), "lat,lon", or a place/address in the UNIR area ' +
-    '(geocoded; the response shows the place used and otherPlaces).';
+    '(geocoded; the response shows the place used and otherPlaces, and partialMatch: true when no answer had every word: check it).';
 
   server.registerTool(
     "plan_trip",
@@ -184,7 +185,10 @@ export function createServer(api: ApiClient): McpServer {
         "buses and changes, total walk, and legs: walk legs (metres, minutes) and bus legs (line, headsign, lot, tripId, from/to stop " +
         "with ids, times, number of stops). From now on, buses already on the road are routed at their live times: a late bus " +
         "can still be caught and a change a delay breaks is replaced; their legs show scheduled and estimated times (itinerary " +
-        "times are the estimates). Buses not yet on the road follow the timetable. Changes allow at least 2 minutes; walking is 1.2 m/s on 1.3x the straight line. Only UNIR buses: " +
+        "times are the estimates). Buses not yet on the road follow the timetable. backups: buses that leave before itineraries[backupFor] " +
+        "but arrive later, which the itineraries hide, each with its best way on: worth taking if one comes first or that itinerary's " +
+        "bus runs late. None uses an itinerary's own first bus, and each beats waiting for the next itinerary. " +
+        "Changes allow at least 2 minutes; walking is 1.2 m/s on 1.3x the straight line. Only UNIR buses: " +
         "for trains use the CP tools, and Metro do Porto / STCP are not covered. timetable.lotsWithoutTimetable lists lots left out.",
       inputSchema: {
         from: z.string().describe("Origin. " + ENDPOINT_DESC),

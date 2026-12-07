@@ -3,7 +3,7 @@ import { createApp } from "../src/app.js";
 import { haversineMeters, parseLatLon } from "../src/lib/geo.js";
 import { normalize } from "../src/lib/text.js";
 import { serviceTimeToEpoch } from "../src/lib/time.js";
-import { fixtureHub, NOW } from "./helpers.js";
+import { data, fixtureHub, NOW } from "./helpers.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -71,9 +71,49 @@ describe("GET /stops", () => {
     const { app, calls } = makeApp({ "/motis/geocode": geocode });
     const { body } = await get(app, "/stops?near=Igreja%20da%20Maia&radius=200");
     expect(body.place).toMatchObject({ name: "Maia (Igreja)", area: "Cidade da Maia", source: "geocoder" });
+    expect(body.place.partialMatch).toBeUndefined();
     expect(body.otherPlaces.map((p: Json) => p.name)).toEqual(["Igreja de Perafita"]);
     expect(body.stops[0].id).toBe("prg:mai:552");
     expect(calls.some((c) => c.startsWith("/motis/geocode?text=Igreja+da+Maia"))).toBe(true);
+  });
+
+  describe("Rio Tinto train station (recorded hub data)", () => {
+    // The fixture network plus the poles around Rio Tinto station and two in Apúlia (Esposende). The Apúlia poles
+    // matter: they stretch the network box north far enough that the geocoder's wrong answer (a service station in
+    // "Fonte Boa e Rio Tinto", Esposende) is inside it, as it is on the live network.
+    const rioTinto = () =>
+      makeApp({
+        "/53JAZ/network/stops": [...data<unknown[]>("stops.json"), ...data<unknown[]>("stops-rio-tinto.json")],
+        "/motis/geocode": data<unknown[]>("geocode-estacao-rio-tinto.json"),
+      }).app;
+    const STATION_POLES = ["prg:gon:387", "prg:gon:830", "prg:gon:856", "prg:gon:859"];
+
+    it("finds the station's stops by name, ignoring 'de' and word order", async () => {
+      const { body } = await get(rioTinto(), "/stops?query=Esta%C3%A7%C3%A3o%20de%20Rio%20Tinto");
+      expect(body.stops[0].id).toBe("prg:gon:856"); // "Rio Tinto (Estação)"
+      // The poles named just "Estação" are found through their parish, Rio Tinto.
+      expect(body.stops.map((s: Json) => s.id).sort()).toEqual(STATION_POLES);
+    });
+
+    it("places the station in Rio Tinto (Gondomar), not in Fonte Boa e Rio Tinto (Esposende)", async () => {
+      const { status, body } = await get(rioTinto(), "/stops?near=Esta%C3%A7%C3%A3o%20de%20Rio%20Tinto&radius=300");
+      expect(status).toBe(200);
+      expect(body.place.area).toBe("Rio Tinto");
+      expect(body.place.partialMatch).toBeUndefined();
+      expect(body.place.latitude).toBeCloseTo(41.185, 2);
+      expect(body.stops.map((s: Json) => s.id)).toEqual(expect.arrayContaining(STATION_POLES));
+    });
+  });
+
+  it("keeps the geocoder's order when no answer accounts for every word (e.g. a typo)", async () => {
+    const geocode = [
+      { name: "Hospital Pedro Hispano", lat: 41.1797, lon: -8.6731, areas: [{ name: "Matosinhos e Leça da Palmeira", adminLevel: 8, default: true }] },
+      { name: "Hospital de São João", lat: 41.1829, lon: -8.6014, areas: [{ name: "Paranhos", adminLevel: 8, default: true }] },
+    ];
+    const { body } = await get(makeApp({ "/motis/geocode": geocode }).app, "/stops?near=Hospital%20Pedro%20Hispnao");
+    expect(body.place.name).toBe("Hospital Pedro Hispano");
+    // ...and says so: no answer had every word, so the place may be wrong.
+    expect(body.place.partialMatch).toBe(true);
   });
 
   it("needs a query or near", async () => {
@@ -222,7 +262,14 @@ describe("GET /lines/:line/schedule", () => {
 
 describe("lib", () => {
   it("normalizes text and coordinates", () => {
-    expect(normalize("Castêlo Da Maia (Metro)")).toBe("castelo da maia metro");
+    expect(normalize("Castêlo Da Maia (Metro)")).toBe("castelo maia metro");
+    // Portuguese connecting words are dropped, so "Estação de Rio Tinto" matches "Rio Tinto (Estação)".
+    expect(normalize("Estação de Rio Tinto")).toBe("estacao rio tinto");
+    expect(normalize("Póvoa de Varzim")).toBe("povoa varzim");
+    expect(normalize("Fonte Boa e Rio Tinto")).toBe("fonte boa rio tinto");
+    expect(normalize("Rua dos Douradores, das Flores, do Ouro")).toBe("rua douradores flores ouro");
+    expect(normalize("prg:gon:1143")).toBe("prg gon 1143");
+    expect(normalize(" De ")).toBe("");
     expect(parseLatLon("41.18, -8.66")).toEqual({ lat: 41.18, lon: -8.66 });
     expect(parseLatLon("Hospital Pedro Hispano")).toBeNull();
     expect(Math.round(haversineMeters(41.1797, -8.6731, 41.1797, -8.6631))).toBe(837);

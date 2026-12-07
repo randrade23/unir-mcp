@@ -14,6 +14,8 @@ import type { EtaSnapshot, EtaStore } from "./realtime.js";
  *
  * Round k finds the earliest arrival with at most k buses, so one search yields the Pareto set of
  * (arrival, number of buses). Searching again from just after each found departure gives later options.
+ * Backups: the buses leaving before an option that the options hide (they arrive later), each with its best way
+ * on, found by searching the gap before each option with a latest departure, split at every departure found.
  * Deterministic throughout: stops, routes and trips are indexed in id order and every tie is broken by index.
  */
 
@@ -45,6 +47,8 @@ export const PLANNER_DEFAULTS: PlannerOptions = {
 };
 
 const MAX_SEARCHES = 10;
+/** RAPTOR runs spent looking for backups, at most. */
+const MAX_BACKUP_SEARCHES = 40;
 /** Live times are used when the search starts no earlier than this before now. */
 const LIVE_GRACE_S = 10 * 60;
 /** Options must leave within this long after `after`. */
@@ -287,7 +291,11 @@ export interface RawJourney {
 /** stop index -> [walk seconds, walk metres] */
 export type Endpoint = Map<number, [number, number]>;
 
-/** One RAPTOR query leaving at t0 (epoch s). Returns one journey per round that arrives earlier than the last. */
+/**
+ * One RAPTOR query leaving at t0 (epoch s). Returns one journey per round that arrives earlier than the last.
+ * With latestLeave, the first bus must be boarded by then plus the walk to its stop: the journey leaves by latestLeave.
+ * Banned trips are never boarded.
+ */
 export function raptor(
   net: RoutingNetwork,
   origin: Endpoint,
@@ -295,6 +303,8 @@ export function raptor(
   t0: number,
   maxBuses: number,
   o: PlannerOptions = PLANNER_DEFAULTS,
+  latestLeave = Infinity,
+  banned: ReadonlySet<RTrip> = new Set(),
 ): RawJourney[] {
   const n = net.stopIds.length;
   const arr: Float64Array[] = [new Float64Array(n).fill(Infinity)];
@@ -311,16 +321,19 @@ export function raptor(
     marked.add(s);
   }
 
-  /** When one can board at s using a label from round <= k, and the latest bus one may board then (a change waits at most maxChangeWaitSeconds). */
-  const readyAt = (k: number, s: number): [number, number] => {
+  /**
+   * When one can board at s using a label from round <= k, the latest bus one may board then (a change waits at most
+   * maxChangeWaitSeconds), and the walk from the origin when s is reached straight from it (else null).
+   */
+  const readyAt = (k: number, s: number): [number, number, number | null] => {
     for (let r = k; r >= 0; r--) {
       const l = lab[r]![s];
       if (!l) continue;
-      if (l.kind === "access") return [arr[r]![s]!, Infinity];
+      if (l.kind === "access") return [arr[r]![s]!, latestLeave + l.walkS, l.walkS];
       const ready = arr[r]![s]! + (l.kind === "bus" ? o.minChangeSeconds : 0);
-      return [ready, ready + o.maxChangeWaitSeconds];
+      return [ready, ready + o.maxChangeWaitSeconds, null];
     }
-    return [Infinity, Infinity];
+    return [Infinity, Infinity, null];
   };
 
   for (let k = 1; k <= maxBuses && marked.size > 0; k++) {
@@ -342,6 +355,8 @@ export function raptor(
       const route = net.routes[r]!;
       let trip = -1;
       let boardPos = -1;
+      /** When boarded straight from the origin: when one leaves it (bus time - walk). Else null. */
+      let boardLeave: number | null = null;
       for (let pos = queue.get(r)!; pos < route.stops.length; pos++) {
         const s = route.stops[pos]!;
         if (trip >= 0) {
@@ -354,9 +369,18 @@ export function raptor(
           }
         }
         if (pos === route.stops.length - 1) break; // nobody boards at the last stop
-        const [ready, latest] = readyAt(k - 1, s);
+        const [ready, latest, accessWalk] = readyAt(k - 1, s);
         if (ready === Infinity) continue;
-        if (trip >= 0 && route.trips[trip]!.times[pos]! <= ready) continue; // can't catch anything earlier here
+        if (trip >= 0) {
+          const tt = route.trips[trip]!.times[pos]!;
+          // The same bus, also boardable here straight from the origin, leaving it later: wait for it here rather
+          // than walk further to catch it earlier along the route.
+          if (boardLeave !== null && accessWalk !== null && tt >= ready && tt <= latest && tt - accessWalk > boardLeave) {
+            boardPos = pos;
+            boardLeave = tt - accessWalk;
+          }
+          if (tt <= ready) continue; // can't catch anything earlier here
+        }
         let lo = 0;
         let hi = route.trips.length;
         while (lo < hi) {
@@ -364,9 +388,11 @@ export function raptor(
           if (route.trips[mid]!.times[pos]! >= ready) hi = mid;
           else lo = mid + 1;
         }
+        while (lo < route.trips.length && banned.has(route.trips[lo]!)) lo++;
         if (lo < route.trips.length && route.trips[lo]!.times[pos]! <= latest && (trip < 0 || lo < trip)) {
           trip = lo;
           boardPos = pos;
+          boardLeave = accessWalk !== null ? route.trips[lo]!.times[pos]! - accessWalk : null;
         }
       }
     }
@@ -439,6 +465,7 @@ export interface PlaceRef {
   latitude: number | null;
   longitude: number | null;
   source?: Place["source"];
+  partialMatch?: true;
 }
 
 export interface StopRefLite {
@@ -494,6 +521,12 @@ export interface TripPlan {
   realtime: { applied: boolean; liveTrips: number };
   assumptions: PlannerOptions;
   itineraries: Itinerary[];
+  /**
+   * Buses that leave before itineraries[backupFor] and arrive later (so the itineraries hide them), each with its best
+   * way on: worth taking if they come first or that itinerary's bus runs late. Only those that beat waiting for the
+   * next itinerary.
+   */
+  backups: (Itinerary & { backupFor: number })[];
   note?: string;
 }
 
@@ -577,11 +610,21 @@ export class PlannerService {
 
     const options = paretoAndSort(dedupe(raw.filter((j) => leaveOf(net, j) <= t0 + HORIZON_S)), net).slice(0, o.limit);
 
-    const ranked = options.map((j) => ({ at: [leaveOf(net, j), j.arrival, j.buses], it: this.format(j, net, index, from.ref, to.ref) }));
+    const ranked: { at: number[]; it: Itinerary; j?: RawJourney }[] = options.map((j) => ({
+      at: [leaveOf(net, j), j.arrival, j.buses],
+      it: this.format(j, net, index, from.ref, to.ref),
+      j,
+    }));
     const walkOnly = walkOnlyOption(from.ref, to.ref, o, t0);
     if (walkOnly) ranked.push({ at: [t0, walkOnly.arrival, 0], it: walkOnly.it });
     ranked.sort((a, b) => a.at[0]! - b.at[0]! || a.at[1]! - b.at[1]! || a.at[2]! - b.at[2]!);
-    const itineraries = ranked.slice(0, o.limit).map((x) => x.it);
+    const shown = ranked.slice(0, o.limit);
+    const itineraries = shown.map((x) => x.it);
+    const mains = shown.flatMap((x, i) => (x.j ? [{ j: x.j, i }] : []));
+    const backups = findBackups(net, from.stops, to.stops, mains, t0, o).map(({ j, backupFor }) => ({
+      ...this.format(j, net, index, from.ref, to.ref),
+      backupFor,
+    }));
     const otherPlaces =
       from.others.length || to.others.length
         ? { ...(from.others.length ? { from: from.others } : {}), ...(to.others.length ? { to: to.others } : {}) }
@@ -596,6 +639,7 @@ export class PlannerService {
       realtime: { applied, liveTrips },
       assumptions: o,
       itineraries,
+      backups,
       ...(itineraries.length === 0
         ? {
             note: `No journey with at most ${o.maxTransfers} change(s) leaves within ${HORIZON_S / 3600} h. Try another time or date, more changes (maxTransfers), or a longer walk (maxWalk).`,
@@ -630,7 +674,15 @@ export class PlannerService {
     for (const [s, d] of nearby(index, net, p.latitude, p.longitude, o.maxWalkM)) stops.set(s, [walkSeconds(d, o), walkMetres(d, o)]);
     if (stops.size === 0) throw notFound("NO_STOPS_NEARBY", `No UNIR stop with service on this day within ${o.maxWalkM} m of ${p.name}.`, { place: p });
     return {
-      ref: { type: "place", name: p.name, latitude: p.latitude, longitude: p.longitude, source: p.source, area: p.area },
+      ref: {
+        type: "place",
+        name: p.name,
+        latitude: p.latitude,
+        longitude: p.longitude,
+        source: p.source,
+        area: p.area,
+        ...(p.partialMatch ? { partialMatch: p.partialMatch } : {}),
+      },
       stops,
       others: located.others,
     };
@@ -775,6 +827,75 @@ function paretoAndSort(js: RawJourney[], net: RoutingNetwork): RawJourney[] {
     if (!uniq.has(k)) uniq.set(k, x);
   }
   return [...uniq.values()].sort((a, b) => a.leave - b.leave || a.j.arrival - b.j.arrival || a.j.buses - b.j.buses || cmp(a.sig, b.sig)).map((x) => x.j);
+}
+
+/**
+ * Backups for the options (mains, sorted by leave, with their index among the itineraries). In the gap before each
+ * option, from just after the one before (or t0), every bus one could board, with its best ways on (fewest buses,
+ * earliest arrival). Each search in a gap finds the best journeys leaving in it; the gap is then split at their
+ * departures and searched again, so a bus that leaves earlier but arrives later is not lost behind a better one.
+ * Kept: those no other option beats on all of leave, arrival and buses, besides the one they back up (they arrive
+ * later than it by construction). Backups never hide each other across buses: either bus may run late. None rides
+ * an option's first bus, from the start or by changing onto it: if that bus runs late, so does the backup. Those
+ * buses are left out of the searches, so the next best way on is found instead.
+ */
+function findBackups(
+  net: RoutingNetwork,
+  origin: Endpoint,
+  dest: Endpoint,
+  mains: { j: RawJourney; i: number }[],
+  t0: number,
+  o: PlannerOptions,
+): { j: RawJourney; backupFor: number }[] {
+  const mainKeys = mains.map((m) => ({ ...m, leave: leaveOf(net, m.j) }));
+  const firstTrip = (j: RawJourney): RTrip => {
+    const bus = j.legs.find((l) => l.kind === "bus") as Extract<RawLeg, { kind: "bus" }>;
+    return net.routes[bus.route]!.trips[bus.trip]!;
+  };
+  const mainBuses = new Set(mainKeys.map((m) => firstTrip(m.j)));
+  const found: { j: RawJourney; leave: number; backupFor: number }[] = [];
+  let budget = MAX_BACKUP_SEARCHES;
+
+  const search = (from: number, until: number, backupFor: number) => {
+    if (from > until || budget <= 0) return;
+    budget--;
+    const js = raptor(net, origin, dest, from, o.maxTransfers + 1, o, until, mainBuses);
+    if (js.length === 0) return;
+    const leaves = [...new Set(js.map((j) => leaveOf(net, j)))].sort((a, b) => a - b);
+    for (const j of js) found.push({ j, leave: leaveOf(net, j), backupFor });
+    search(from, leaves[0]! - 1, backupFor);
+    for (let k = 1; k < leaves.length; k++) search(leaves[k - 1]! + 1, leaves[k]! - 1, backupFor);
+    search(leaves[leaves.length - 1]! + 1, until, backupFor);
+  };
+  let prev = t0 - 1;
+  for (const m of mainKeys) {
+    search(prev + 1, m.leave - 1, m.i);
+    prev = m.leave;
+  }
+
+  const beats = (a: { leave: number; j: RawJourney }, b: { leave: number; j: RawJourney }) =>
+    a.leave >= b.leave && a.j.arrival <= b.j.arrival && a.j.buses <= b.j.buses;
+  const keyed = dedupe(found.map((f) => f.j)).map((j) => {
+    const f = found.find((x) => x.j === j)!;
+    return { ...f, sig: signature(net, j), tripId: firstTrip(j).trip.id };
+  });
+  const kept = keyed.filter(
+    (c) =>
+      !mainKeys.some((m) => m.i !== c.backupFor && beats(m, c)) &&
+      // Same first bus, wherever boarded: only its best ways on. Boarding it further along, leaving later for the
+      // same arrival, beats walking to an earlier stop of it (searches capped before it reaches the nearer stop find those).
+      !keyed.some(
+        (d) =>
+          d !== c &&
+          d.tripId === c.tripId &&
+          beats(d, c) &&
+          (d.leave > c.leave || d.j.arrival < c.j.arrival || d.j.buses < c.j.buses || cmp(d.sig, c.sig) < 0),
+      ),
+  );
+  return kept
+    .sort((a, b) => a.leave - b.leave || a.j.arrival - b.j.arrival || a.j.buses - b.j.buses || cmp(a.sig, b.sig))
+    .slice(0, o.limit)
+    .map(({ j, backupFor }) => ({ j, backupFor }));
 }
 
 /** Walking all the way, when the two ends are within maxWalkM (straight line). */
