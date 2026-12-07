@@ -5,7 +5,7 @@ The UNIR network (Área Metropolitana do Porto) publishes its open data through 
 - **Base URL:** `https://go.tmlmobilidade.pt/hub/api/v1`
 - **No auth, no API key.** CORS is `*`.
 - **Organization scope:** since 2 Nov 2026 every data route is `/{organizationId}/…`; the old unscoped paths return 404. UNIR is organization **`53JAZ`** ("Transportes Metropolitanos do Porto", short name TMP).
-- **Envelope:** `{ data, error, status_code: "200", generated_at: ms|null, timestamp: ms }`. Errors are returned in the same envelope with `error` set. Unknown paths return an HTML 404 page, not JSON.
+- **Envelope:** `{ data, error, status_code: "200", generated_at: ms|null, timestamp: ms }`. Errors are returned in the same envelope with `error` set, **except 404**. The hub's proxy replaces every 404 with an HTML page, whether the route is unknown or a resource is missing (for example a pattern ID that doesn't exist). So a missing resource cannot be told apart from a removed route, except by context. Encoding `[`, `]` and `:` as `%5B`, `%5D` and `%3A` in a path segment is fine.
 - **Cache hints** (from the handlers): agencies 5 min, network 1 h, ETA / vehicles 3 s, alerts 30 s.
 - **Rate:** the hub asks clients to wait about 3 s between vehicle position reads (see pt-transit-delays). There is no published limit for the rest; we should cache hard anyway.
 - **Times:** epoch milliseconds (UTC). Dates in schedules are `YYYYMMDD` integers; clock times are `HH:MM:SS` strings, Europe/Lisbon.
@@ -40,6 +40,8 @@ Different feeds use different ID forms, and the server must translate between th
 | Vehicle | `[agency]<fleet>` in positions, bare `<fleet>` in ETA | `[KJTOU]1-135` / `1-135` |
 
 Line short names (`5001`, …) are unique across all UNIR lots, so a bare line number is enough as user input. Stop names are not: "Igreja" names 51 stops, so stop search must show locality and municipality.
+
+**A pole shared by lots has one hub stop record per lot.** All of them carry the same `prg:` legacy ID, name and coordinates: 845 legacy IDs map to 2 or 3 hub stops, so 12,394 records make 11,469 physical stops. Each hub stop has exactly one `flags[] {agency_id, stop_id}`. The pair **(agency_id, legacy ID) is unique**, but the legacy ID alone is not. The GTFS `stops.txt` also keeps one row per lot.
 
 ## Endpoints
 
@@ -99,5 +101,5 @@ Line short names (`5001`, …) are unique across all UNIR lots, so a bare line n
 1. **Static data**: load stops and lines once, cache them for about 1 h, and search in memory (accent-insensitive). Fetch patterns lazily per ID and cache them for about 1 h.
 2. **A full departure board** merges two sources: scheduled departures from the patterns serving the stop (`stop.pattern_ids`, filtered by `trip.valid_on` containing the date), and live ETAs from `eta/by-stop`, joined on `trip_id`. ETA alone misses every bus that is not on the road yet.
 3. **Delay** = `eta_at` minus the scheduled time for the same `trip_id` and `stop_sequence`.
-4. **Vehicle positions** give a legacy stop ID. Map it to a hub stop through an index built from `stop.legacy_ids`.
+4. **Vehicle positions** give a legacy stop ID and an `agency_id`. Map the pair (agency, legacy ID) to a hub stop: it is unique. The legacy ID alone is not.
 5. **Trip planning** has to be ours, because MOTIS has no Porto timetables. Direct trips come from patterns that serve both stops in order; transfers come later.
