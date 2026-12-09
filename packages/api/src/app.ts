@@ -70,6 +70,8 @@ export function createApp(deps: AppDeps = {}) {
   });
 
   app.get("/health", (c) => c.json({ ok: true }));
+  // Liveness only: never touches the hub, so it answers before any timetable is loaded.
+  app.get("/healthz", (c) => c.json({ ok: true }));
 
   if (deps.apiToken) {
     app.use("*", async (c, next) => {

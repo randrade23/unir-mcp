@@ -1,0 +1,37 @@
+# Local use of this repo alone: the API plus the MCP server (Streamable HTTP) on http://localhost:8798/mcp
+services:
+  api:
+    build:
+      context: .
+      target: api
+    image: unir-mcp-api
+    restart: unless-stopped
+    # Not published: only the MCP server is reachable from the host.
+    healthcheck:
+      test: ["CMD", "/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:8788/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      # The API loads the network and timetables lazily on first use, so it is healthy at once.
+      start_period: 20s
+
+  server:
+    build:
+      context: .
+      target: server
+    image: unir-mcp-server
+    restart: unless-stopped
+    environment:
+      UNIR_API_URL: http://api:8788
+      # MCP_HTTP_TOKEN: change-me   # optional: require "Authorization: Bearer ..." on /mcp
+    ports:
+      - "8798:8798"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:8798/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

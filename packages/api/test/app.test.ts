@@ -280,3 +280,14 @@ describe("lib", () => {
     expect(new Date(serviceTimeToEpoch("2026-07-01", "25:00:30")).toISOString()).toBe("2026-07-02T00:00:30.000Z"); // WEST
   });
 });
+
+describe("GET /healthz", () => {
+  it("answers without calling the hub, even when a token is set", async () => {
+    const { hub, calls } = fixtureHub();
+    const app = createApp({ hub, now: () => NOW, apiToken: "secret" });
+    const res = await app.request("/healthz");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(calls).toEqual([]);
+  });
+});

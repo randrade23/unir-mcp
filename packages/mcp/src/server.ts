@@ -28,7 +28,30 @@ async function run(fn: () => Promise<unknown>): Promise<CallToolResult> {
   }
 }
 
-export function createServer(api: ApiClient): McpServer {
+/**
+ * Every tool this server offers. Read-only mode (`MCP_READONLY=1`) registers only the tools in this set, so a future tool
+ * that changes anything must stay out of it. All current tools only read.
+ */
+export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  "find_stops",
+  "find_lines",
+  "get_line",
+  "get_departures",
+  "get_line_schedule",
+  "get_trip",
+  "get_vehicles",
+  "plan_trip",
+  "get_alerts",
+]);
+
+export interface ServerOptions {
+  /** Register only the read-only tools. */
+  readOnly?: boolean;
+  /** Tools allowed in read-only mode. Defaults to READ_ONLY_TOOLS; overridable for tests. */
+  readOnlyTools?: ReadonlySet<string>;
+}
+
+export function createServer(api: ApiClient, options: ServerOptions = {}): McpServer {
   const server = new McpServer(
     { name: "unir", version: "0.1.0" },
     {
@@ -40,7 +63,13 @@ export function createServer(api: ApiClient): McpServer {
     },
   );
 
-  server.registerTool(
+  const register = ((name: string, ...rest: unknown[]) => {
+    if (options.readOnly && !(options.readOnlyTools ?? READ_ONLY_TOOLS).has(name)) return undefined;
+    return (server.registerTool as (...a: unknown[]) => unknown)(name, ...rest);
+  }) as McpServer["registerTool"];
+
+
+  register(
     "find_stops",
     {
       title: "Find UNIR stops",
@@ -63,7 +92,7 @@ export function createServer(api: ApiClient): McpServer {
     (a) => run(() => api.get("/stops", { query: a.query, municipality: a.municipality, near: a.near, radius: a.radius, limit: a.limit })),
   );
 
-  server.registerTool(
+  register(
     "find_lines",
     {
       title: "Find UNIR lines",
@@ -80,7 +109,7 @@ export function createServer(api: ApiClient): McpServer {
     (a) => run(() => api.get("/lines", { query: a.query, municipality: a.municipality, limit: a.limit })),
   );
 
-  server.registerTool(
+  register(
     "get_line",
     {
       title: "UNIR line route",
@@ -96,7 +125,7 @@ export function createServer(api: ApiClient): McpServer {
     (a) => run(() => api.get(`/lines/${encodeURIComponent(a.line)}`, { date: a.date })),
   );
 
-  server.registerTool(
+  register(
     "get_departures",
     {
       title: "Next buses at a UNIR stop",
@@ -117,7 +146,7 @@ export function createServer(api: ApiClient): McpServer {
     (a) => run(() => api.get(`/stops/${encodeURIComponent(a.stop)}/departures`, { date: a.date, after: a.after, line: a.line, limit: a.limit })),
   );
 
-  server.registerTool(
+  register(
     "get_line_schedule",
     {
       title: "UNIR line timetable",
@@ -135,7 +164,7 @@ export function createServer(api: ApiClient): McpServer {
     (a) => run(() => api.get(`/lines/${encodeURIComponent(a.line)}/schedule`, { date: a.date, direction: a.direction, stop: a.stop })),
   );
 
-  server.registerTool(
+  register(
     "get_trip",
     {
       title: "One UNIR bus trip, stop by stop",
@@ -153,7 +182,7 @@ export function createServer(api: ApiClient): McpServer {
     (a) => run(() => api.get(`/trips/${encodeURIComponent(a.tripId)}`, { date: a.date })),
   );
 
-  server.registerTool(
+  register(
     "get_vehicles",
     {
       title: "UNIR buses on the road now",
@@ -174,7 +203,7 @@ export function createServer(api: ApiClient): McpServer {
     'A stop id from find_stops ("prg:mai:552"; nearby stops within a short walk count too), "lat,lon", or a place/address in the UNIR area ' +
     '(geocoded; the response shows the place used and otherPlaces, and partialMatch: true when no answer had every word: check it).';
 
-  server.registerTool(
+  register(
     "plan_trip",
     {
       title: "Plan a UNIR bus journey, with changes",
@@ -207,7 +236,7 @@ export function createServer(api: ApiClient): McpServer {
       ),
   );
 
-  server.registerTool(
+  register(
     "get_alerts",
     {
       title: "UNIR service alerts",

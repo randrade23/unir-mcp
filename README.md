@@ -43,6 +43,32 @@ MCP client config (e.g. Claude Desktop / Claude Code):
 
 The API defaults to port 8788, so it can run next to cp-mcp (8787).
 
+### HTTP mode and Docker
+
+By default the MCP server speaks stdio. Set `MCP_TRANSPORT=http` to serve MCP Streamable HTTP instead (stateless: a fresh server per request), for use from another container or machine:
+
+```bash
+UNIR_API_URL=http://127.0.0.1:8788 MCP_TRANSPORT=http pnpm --filter @unir-mcp/mcp dev
+node scripts/smoke.mjs http://127.0.0.1:8798/mcp     # lists the tools, asserts there are 9, calls none
+```
+
+- `POST /mcp` is the MCP endpoint (GET and DELETE answer 405). `GET /healthz` returns `{"ok":true}` and never touches the upstream hub.
+- With `MCP_HTTP_TOKEN` set, `/mcp` requires `Authorization: Bearer <token>` (401 otherwise); `/healthz` stays open.
+- With `MCP_READONLY=1`, only tools marked read-only are registered. Every current tool is read-only (and carries `readOnlyHint`), so today this changes nothing; it keeps parity with cp-mcp.
+- The API also answers `GET /healthz` (as well as `/health`). It holds no state on disk and loads the network and timetables on first use: about 20 MB when idle, about 430 MB after the first `plan_trip`, which takes about 5 s. Give the API container at least 768 MB.
+
+```bash
+docker compose up -d          # api (internal) + server on http://localhost:8798/mcp
+docker compose down
+```
+
+The `Dockerfile` has two targets, built on distroless `nodejs22-debian12:nonroot`: `api` (port 8788, `HOST=0.0.0.0`) and `server` (port 8798, `MCP_TRANSPORT=http MCP_READONLY=1`, needs `UNIR_API_URL`, e.g. `http://unir-mcp-api:8788`). CI builds, runs and smoke-tests both; on pushes to `main` and `v*` tags it publishes multi-arch images:
+
+- `ghcr.io/randrade23/unir-mcp-api`
+- `ghcr.io/randrade23/unir-mcp-server`
+
+Tags: `sha-<short>`, `latest` (main), and semver on `v*` tags. The packages start private: grant other repositories read access in each package's settings.
+
 ### Env
 
 | Var | Where | Default |
@@ -51,6 +77,10 @@ The API defaults to port 8788, so it can run next to cp-mcp (8787).
 | `UNIR_API_TOKEN` | api + mcp | unset; when set, the API requires `Authorization: Bearer …` |
 | `TML_HUB_URL`, `TML_HUB_ORG` | api | `https://go.tmlmobilidade.pt/hub/api/v1`, `53JAZ` |
 | `UNIR_API_URL` | mcp | `http://127.0.0.1:8788` |
+| `MCP_TRANSPORT` | mcp | `stdio` (or `http`) |
+| `MCP_HTTP_HOST`, `MCP_HTTP_PORT` | mcp, http only | `127.0.0.1`, `8798` |
+| `MCP_HTTP_TOKEN` | mcp, http only | unset; when set, `/mcp` requires `Authorization: Bearer …` |
+| `MCP_READONLY` | mcp | unset; `1` registers only read-only tools |
 
 ## Stop and line ids
 
