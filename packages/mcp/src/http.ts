@@ -3,6 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { ApiClient } from "./api-client.js";
+import { logRequestError } from "./log.js";
 import { createServer, type ServerOptions } from "./server.js";
 
 export interface HttpOptions extends ServerOptions {
@@ -50,6 +51,8 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 /** Stateless MCP over Streamable HTTP: every POST /mcp gets a fresh server and transport. */
 export async function startHttpServer(api: ApiClient, opts: HttpOptions): Promise<RunningHttpServer> {
   const server = createHttpServer(async (req, res) => {
+    const startedAt = Date.now();
+    let body: unknown;
     try {
       const path = (req.url ?? "/").split("?")[0];
       if (path === "/healthz") {
@@ -63,7 +66,6 @@ export async function startHttpServer(api: ApiClient, opts: HttpOptions): Promis
       if (req.method !== "POST") {
         return rpcError(res, 405, -32000, "Method not allowed: this server is stateless, use POST.", { Allow: "POST" });
       }
-      let body: unknown;
       try {
         body = await readBody(req);
       } catch (err) {
@@ -79,7 +81,7 @@ export async function startHttpServer(api: ApiClient, opts: HttpOptions): Promis
       await mcp.connect(transport);
       await transport.handleRequest(req, res, body);
     } catch (err) {
-      console.error("unir-mcp: request failed:", err);
+      logRequestError({ status: 500, durationMs: Date.now() - startedAt, err, body });
       if (!res.headersSent) rpcError(res, 500, -32603, "Internal server error.");
       else res.end();
     }

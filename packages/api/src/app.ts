@@ -1,8 +1,10 @@
 import { zValidator } from "@hono/zod-validator";
 import { Hono, type Context } from "hono";
+import { routePath } from "hono/route";
 import { z } from "zod";
 import { HubApiError, HubClient } from "./hub/client.js";
 import { AppError, badRequest } from "./lib/errors.js";
+import { logRequestError } from "./lib/log.js";
 import { isTime, lisbonNow, resolveDate } from "./lib/time.js";
 import { AlertService } from "./services/alerts.js";
 import { dateToInt, DepartureService } from "./services/departures.js";
@@ -55,17 +57,30 @@ export function createApp(deps: AppDeps = {}) {
 
   const app = new Hono();
 
+  const started = new WeakMap<Request, number>();
+  app.use("*", async (c, next) => {
+    started.set(c.req.raw, Date.now());
+    await next();
+  });
+  // Server-side failures are logged as metadata only (see lib/log.ts); never the error object or the URL.
+  const fail = (err: unknown, c: Context, status: number) => {
+    logRequestError({ route: routePath(c), method: c.req.method, status, durationMs: Date.now() - (started.get(c.req.raw) ?? Date.now()), err });
+  };
+
   app.onError((err, c) => {
     if (err instanceof AppError) {
+      if (err.status >= 500) fail(err, c, err.status);
       return c.json({ error: { code: err.code, message: err.message, details: err.details } }, err.status);
     }
     if (err instanceof HubApiError) {
+      fail(err, c, 502);
       return c.json({ error: { code: "UPSTREAM_ERROR", message: err.message, details: { hubStatus: err.httpStatus } } }, 502);
     }
     if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      fail(err, c, 504);
       return c.json({ error: { code: "UPSTREAM_TIMEOUT", message: "The TML hub did not answer in time." } }, 504);
     }
-    console.error(err);
+    fail(err, c, 500);
     return c.json({ error: { code: "INTERNAL", message: "Internal error." } }, 500);
   });
 

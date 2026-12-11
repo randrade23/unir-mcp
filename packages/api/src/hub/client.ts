@@ -54,6 +54,8 @@ export class HubClient {
   /** GET a global path (not organization-scoped), e.g. `/motis/geocode?…`. */
   async get<T>(path: string): Promise<T> {
     const url = this.baseUrl + path;
+    // Errors name the route only: the query string can carry a user's coordinates or place name.
+    const route = path.split("?")[0]!;
     const res = await this.fetchImpl(url, {
       headers: { Accept: "application/json", "User-Agent": USER_AGENT },
       signal: AbortSignal.timeout(this.timeoutMs),
@@ -65,14 +67,14 @@ export class HubClient {
     } catch {
       // The hub's proxy replaces every 404 (unknown route *and* missing resource) with an HTML page,
       // so a 404 keeps its status; any other non-JSON answer is an upstream failure.
-      throw new HubApiError(res.status === 404 ? 404 : 502, `TML hub returned non-JSON (HTTP ${res.status}) for ${path}`, path);
+      throw new HubApiError(res.status === 404 ? 404 : 502, `TML hub returned non-JSON (HTTP ${res.status}) for ${route}`, route);
     }
     const env = body as Partial<HubEnvelope<T>>;
     if (!res.ok || (env.error !== null && env.error !== undefined)) {
       const msg = typeof env.error === "string" ? env.error : env.error ? JSON.stringify(env.error) : `HTTP ${res.status}`;
-      throw new HubApiError(res.ok ? Number(env.status_code) || 502 : res.status, `TML hub: ${msg} (${path})`, path);
+      throw new HubApiError(res.ok ? Number(env.status_code) || 502 : res.status, `TML hub: ${msg} (${route})`, route);
     }
-    if (!("data" in env)) throw new HubApiError(502, `TML hub response without data (${path})`, path);
+    if (!("data" in env)) throw new HubApiError(502, `TML hub response without data (${route})`, route);
     return env.data as T;
   }
 }

@@ -143,6 +143,10 @@ GET /alerts?line=&stop=
 
 Errors look like `{error:{code,message,details}}`.
 
+## Logging
+
+Logs carry metadata only: error name and code, route pattern or MCP tool name, status and duration (JSON lines on stderr). Tool arguments, query strings, request bodies and error messages are never logged, because arguments can contain a user's coordinates. Errors from the TML hub name the route without its query string. See `packages/api/src/lib/log.ts` and `packages/mcp/src/log.ts`.
+
 ## License
 
 [MIT](LICENSE).
