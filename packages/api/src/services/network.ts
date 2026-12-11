@@ -1,5 +1,6 @@
 import { type HubClient } from "../hub/client.js";
 import type { HubAgency, HubGeocodeResult, HubLine, HubStop } from "../hub/types.js";
+import { restoreAccents } from "../lib/accents.js";
 import { Cached } from "../lib/cache.js";
 import { badRequest, notFound } from "../lib/errors.js";
 import { haversineMeters, parseLatLon } from "../lib/geo.js";
@@ -7,6 +8,8 @@ import { cmp, cmpLineNumber, normalize, scoreText } from "../lib/text.js";
 import { buildNetworkIndex, type Line, type NetworkIndex, type Stop } from "./network-index.js";
 
 const NETWORK_TTL_MS = 60 * 60 * 1000;
+/** A name from the geocoder borrows accents from data this close to the hit. */
+const ACCENT_RADIUS_M = 300;
 
 export interface StopHit extends Stop {
   distanceM?: number;
@@ -123,24 +126,48 @@ export class NetworkService {
     const box = networkBox(index);
     const qs = new URLSearchParams({ text: near.trim(), numResults: "20", place: `${box.centerLat},${box.centerLon}`, placeBias: "5" });
     const results = await this.hub.get<HubGeocodeResult[]>(`/motis/geocode?${qs}`);
+    const byPlace = new Map<Place, HubGeocodeResult>();
     const inArea = results
       .filter((r) => r.lat >= box.minLat && r.lat <= box.maxLat && r.lon >= box.minLon && r.lon <= box.maxLon)
-      .map(
-        (r): Place => ({
+      .map((r): Place => {
+        const p: Place = {
           name: r.name,
           area: r.areas?.find((a) => a.default)?.name ?? null,
           latitude: r.lat,
           longitude: r.lon,
           source: "geocoder",
-        }),
-      );
+        };
+        byPlace.set(p, r);
+        return p;
+      });
     const q = normalize(near);
     const ranked = inArea.map((p, i) => ({ p, i, fit: placeFit(p, q) })).sort((a, b) => b.fit - a.fit || a.i - b.i);
-    const [first, ...rest] = ranked;
+    const accented = (p: Place, hit: HubGeocodeResult | undefined): Place => {
+      const name = restoreAccents(p.name, accentSources(p, hit, results, index));
+      return name === p.name ? p : { ...p, name };
+    };
+    const [first, ...rest] = ranked.map((x) => ({ ...x, p: accented(x.p, byPlace.get(x.p)) }));
     if (!first) throw notFound("PLACE_NOT_FOUND", `No place called "${near}" was found in the UNIR area. Try another name or pass "lat,lon".`);
     const place = first.fit > 0 ? first.p : { ...first.p, partialMatch: true as const };
     return { place, others: rest.slice(0, 4).map((x) => x.p) };
   }
+}
+
+/**
+ * Texts that may spell a geocoded name's words with their accents: the hit's own areas ("Campanhã" for the stop
+ * "Porto Campanha"), the other geocoder answers nearby, and the names and places of UNIR stops nearby.
+ */
+function accentSources(p: Place, hit: HubGeocodeResult | undefined, results: HubGeocodeResult[], index: NetworkIndex): string[] {
+  const near = (lat: number, lon: number) => haversineMeters(p.latitude, p.longitude, lat, lon) <= ACCENT_RADIUS_M;
+  const out: string[] = [];
+  for (const a of hit?.areas ?? []) out.push(a.name);
+  for (const r of results) {
+    if (r !== hit && near(r.lat, r.lon)) out.push(r.name);
+  }
+  for (const s of index.stops) {
+    if (near(s.latitude, s.longitude)) out.push(s.name, ...[s.locality, s.parish, s.municipality].filter((x): x is string => !!x));
+  }
+  return out;
 }
 
 /** Exact (accent/case-insensitive) municipality match; 400 listing the known ones otherwise. */
