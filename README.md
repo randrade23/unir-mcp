@@ -76,6 +76,7 @@ Tags: `sha-<short>`, `latest` (main), and semver on `v*` tags. The packages star
 | `PORT`, `HOST` | api | `8788`, `127.0.0.1` |
 | `UNIR_API_TOKEN` | api + mcp | unset; when set, the API requires `Authorization: Bearer …` |
 | `TML_HUB_URL`, `TML_HUB_ORG` | api | `https://go.tmlmobilidade.pt/hub/api/v1`, `53JAZ` |
+| `NODE_OPTIONS` | api image | `--max-old-space-size=448`: fits a 768 MiB container; keep the heap below the container limit |
 | `UNIR_API_URL` | mcp | `http://127.0.0.1:8788` |
 | `MCP_TRANSPORT` | mcp | `stdio` (or `http`) |
 | `MCP_HTTP_HOST`, `MCP_HTTP_PORT` | mcp, http only | `127.0.0.1`, `8798` |

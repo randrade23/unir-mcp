@@ -86,20 +86,21 @@ export class GtfsStore {
     this.cache = new Cached(async () => {
       const [plans, lots] = await Promise.all([hub.org<HubPlan[]>("/plans"), lotByAgency()]);
       const active = plans.filter((p) => p.is_active && lots.has(p.agency_id)).sort((a, b) => cmp(a._id, b._id));
-      const loaded = await Promise.all(
-        active.map(async (p) => ({
-          ref: {
-            planId: p._id,
-            agencyId: p.agency_id,
-            lot: lots.get(p.agency_id) ?? p.agency_code,
-            activeFrom: p.active_from,
-            activeUntil: p.active_until,
-          },
-          // Pre-signed URLs expire, which is why /plans is read again on every load.
-          files: unzipGtfs(await hub.binaryUrl(p.operation_gtfs_normalized_url)),
-        })),
-      );
-      const t = buildTimetable(loaded);
+      // One plan at a time: only one lot's zip and text is alive at once, and the builder keeps parsed trips only.
+      // Sorted as buildTimetable does, so the result does not depend on the order the hub lists plans.
+      const builder = new TimetableBuilder();
+      for (const p of active.sort((a, b) => cmp(a.agency_id, b.agency_id) || cmp(a._id, b._id))) {
+        const ref: PlanRef = {
+          planId: p._id,
+          agencyId: p.agency_id,
+          lot: lots.get(p.agency_id) ?? p.agency_code,
+          activeFrom: p.active_from,
+          activeUntil: p.active_until,
+        };
+        // Pre-signed URLs expire, which is why /plans is read again on every load.
+        builder.add(ref, unzipGtfs(await hub.binaryUrl(p.operation_gtfs_normalized_url)));
+      }
+      const t = builder.finish();
       for (const w of t.warnings) console.warn(`[gtfs] ${w}`);
       return t;
     }, GTFS_TTL_MS);
@@ -118,13 +119,33 @@ export function unzipGtfs(zip: Uint8Array): GtfsFiles {
 
 /** Builds one timetable from the active plans. Pure and deterministic. */
 export function buildTimetable(plans: { ref: PlanRef; files: GtfsFiles }[]): Timetable {
-  const warnings: string[] = [];
-  const sorted = [...plans].sort((a, b) => cmp(a.ref.agencyId, b.ref.agencyId) || cmp(a.ref.planId, b.ref.planId));
-  const serviceDates = new Map<string, Set<number>>();
-  const trips = new Map<string, GtfsTrip>();
-  const dropped = new Set<string>();
+  const builder = new TimetableBuilder();
+  for (const p of [...plans].sort((a, b) => cmp(a.ref.agencyId, b.ref.agencyId) || cmp(a.ref.planId, b.ref.planId))) builder.add(p.ref, p.files);
+  return builder.finish();
+}
 
-  for (const { ref, files } of sorted) {
+/**
+ * Builds a timetable one plan at a time, so a caller can drop each plan's raw files before reading the next.
+ * Add plans sorted by (agencyId, planId) for a deterministic result.
+ */
+export class TimetableBuilder {
+  private readonly refs: PlanRef[] = [];
+  private readonly serviceDates = new Map<string, Set<number>>();
+  private readonly trips = new Map<string, GtfsTrip>();
+  private readonly dropped = new Set<string>();
+  /** Each CSV field is a fresh string; a few hundred thousand stop ids and times repeat across ~1M stop times. Keep one copy of each. */
+  private readonly interned = new Map<string, string>();
+
+  private intern(v: string): string {
+    const hit = this.interned.get(v);
+    if (hit !== undefined) return hit;
+    this.interned.set(v, v);
+    return v;
+  }
+
+  add(ref: PlanRef, files: GtfsFiles): void {
+    const { serviceDates, trips, dropped } = this;
+    this.refs.push(ref);
     const q = (id: string) => `[${ref.planId}][${ref.agencyId}]${id}`;
     for (const [sid, dates] of serviceCalendar(files, ref.activeFrom, ref.activeUntil)) serviceDates.set(q(sid), dates);
 
@@ -156,14 +177,25 @@ export function buildTimetable(plans: { ref: PlanRef; files: GtfsFiles }[]): Tim
     forEachRow(files["stop_times.txt"], (r) => {
       const trip = local.get(q(r.trip_id ?? ""));
       if (!trip) return;
-      const time = r.departure_time || r.arrival_time || "";
+      const time = this.intern(r.departure_time || r.arrival_time || "");
       const seconds = parseServiceTime(time);
       if (seconds === null || !r.stop_id) return;
       const dist = r.shape_dist_traveled ? Number(r.shape_dist_traveled) : NaN;
-      trip.stopTimes.push({ stopId: r.stop_id, sequence: Number(r.stop_sequence), seconds, time, distance: Number.isFinite(dist) ? dist : null });
+      trip.stopTimes.push({ stopId: this.intern(r.stop_id), sequence: Number(r.stop_sequence), seconds, time, distance: Number.isFinite(dist) ? dist : null });
     });
     for (const [id, trip] of local) trips.set(id, trip);
   }
+
+  finish(): Timetable {
+    const warnings: string[] = [];
+    const sorted = [...this.refs].sort((a, b) => cmp(a.agencyId, b.agencyId) || cmp(a.planId, b.planId));
+    const { serviceDates, trips, dropped } = this;
+    this.interned.clear();
+    return assemble(sorted, serviceDates, trips, dropped, warnings);
+  }
+}
+
+function assemble(sorted: PlanRef[], serviceDates: Map<string, Set<number>>, trips: Map<string, GtfsTrip>, dropped: Set<string>, warnings: string[]): Timetable {
   for (const id of dropped) {
     trips.delete(id);
     warnings.push(`trip ${id} appears more than once; dropped`);
@@ -172,13 +204,13 @@ export function buildTimetable(plans: { ref: PlanRef; files: GtfsFiles }[]): Tim
   // A lot with two active plans whose ranges overlap: drop the shared dates from both (never pick one).
   for (const a of sorted) {
     for (const b of sorted) {
-      if (a.ref.agencyId !== b.ref.agencyId || cmp(a.ref.planId, b.ref.planId) >= 0) continue;
-      const from = Math.max(a.ref.activeFrom, b.ref.activeFrom);
-      const until = Math.min(a.ref.activeUntil, b.ref.activeUntil);
+      if (a.agencyId !== b.agencyId || cmp(a.planId, b.planId) >= 0) continue;
+      const from = Math.max(a.activeFrom, b.activeFrom);
+      const until = Math.min(a.activeUntil, b.activeUntil);
       if (from > until) continue;
-      warnings.push(`${a.ref.lot}: active plans ${a.ref.planId} and ${b.ref.planId} overlap ${from}-${until}; those dates are dropped`);
+      warnings.push(`${a.lot}: active plans ${a.planId} and ${b.planId} overlap ${from}-${until}; those dates are dropped`);
       for (const [sid, dates] of serviceDates) {
-        if (!sid.startsWith(`[${a.ref.planId}]`) && !sid.startsWith(`[${b.ref.planId}]`)) continue;
+        if (!sid.startsWith(`[${a.planId}]`) && !sid.startsWith(`[${b.planId}]`)) continue;
         for (const d of [...dates]) if (d >= from && d <= until) dates.delete(d);
       }
     }
@@ -215,7 +247,7 @@ export function buildTimetable(plans: { ref: PlanRef; files: GtfsFiles }[]): Tim
   for (const [line, ags] of lineAgencies) if (ags.size > 1) warnings.push(`line number ${line} is used by several lots (${[...ags].sort().join(", ")})`);
 
   return {
-    plans: sorted.map((p) => p.ref).sort((a, b) => cmp(a.lot, b.lot)),
+    plans: [...sorted].sort((a, b) => cmp(a.lot, b.lot)),
     serviceDates,
     serviceLastDate,
     trips,

@@ -542,7 +542,12 @@ export interface PlanRequest {
 }
 
 export class PlannerService {
-  private readonly nets = new Map<string, { t: Timetable; index: NetworkIndex; net: RoutingNetwork }>();
+  /**
+   * Routing networks per timetable and date. Keyed weakly by timetable: a network holds its timetable's trips, so
+   * when a refresh replaces the timetable the old one and all its networks become garbage at once, instead of
+   * staying alive (two full copies in memory) until each date is queried again.
+   */
+  private readonly nets = new WeakMap<Timetable, Map<string, { index: NetworkIndex; net: RoutingNetwork }>>();
 
   constructor(
     private readonly network: NetworkService,
@@ -551,11 +556,13 @@ export class PlannerService {
   ) {}
 
   private networkFor(t: Timetable, index: NetworkIndex, date: string): RoutingNetwork {
-    const hit = this.nets.get(date);
-    if (hit && hit.t === t && hit.index === index) return hit.net;
+    let byDate = this.nets.get(t);
+    if (!byDate) this.nets.set(t, (byDate = new Map()));
+    const hit = byDate.get(date);
+    if (hit && hit.index === index) return hit.net;
     const net = buildRoutingNetwork(t, index, date);
-    this.nets.set(date, { t, index, net });
-    while (this.nets.size > 3) this.nets.delete(this.nets.keys().next().value!);
+    byDate.set(date, { index, net });
+    while (byDate.size > 3) byDate.delete(byDate.keys().next().value!);
     return net;
   }
 

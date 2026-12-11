@@ -28,7 +28,10 @@ WORKDIR /app
 COPY --from=build --chown=nonroot:nonroot /out/api/package.json ./
 COPY --from=build --chown=nonroot:nonroot /out/api/node_modules ./node_modules
 COPY --from=build --chown=nonroot:nonroot /out/api/dist ./dist
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=8788
+# V8 sizes its heap from the container limit and its default is too small here: the timetable is ~150 MB of objects
+# and a 6-hourly refresh briefly holds two. 448 MB leaves room for the refresh and fits a 768 MiB container
+# (heap + zip buffers + runtime). Override with NODE_OPTIONS for a different limit.
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=8788 NODE_OPTIONS=--max-old-space-size=448
 EXPOSE 8788
 CMD ["dist/server.js"]
 
