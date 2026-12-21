@@ -1,4 +1,5 @@
-import { badRequest, notFound } from "../lib/errors.js";
+import { HubApiError } from "../hub/client.js";
+import { AppError, badRequest, notFound } from "../lib/errors.js";
 import { haversineMeters } from "../lib/geo.js";
 import { cmp } from "../lib/text.js";
 import { addDays, epochToLisbonIso, epochToLisbonTime, lisbonNow, lisbonToEpoch } from "../lib/time.js";
@@ -47,6 +48,11 @@ export const PLANNER_DEFAULTS: PlannerOptions = {
 };
 
 const MAX_SEARCHES = 10;
+/** Most destinations of one planMany call. */
+export const MAX_DESTINATIONS = 12;
+/** Itineraries per destination when planMany is not told (plan_trip: 5). */
+const MANY_DEFAULT_LIMIT = 3;
+const PROVIDER = "unir";
 /** RAPTOR runs spent looking for backups, at most. */
 const MAX_BACKUP_SEARCHES = 40;
 /** Live times are used when the search starts no earlier than this before now. */
@@ -306,12 +312,31 @@ export function raptor(
   latestLeave = Infinity,
   banned: ReadonlySet<RTrip> = new Set(),
 ): RawJourney[] {
+  return raptorMany(net, origin, [dest], t0, maxBuses, o, latestLeave, banned)[0]!;
+}
+
+/**
+ * The same query to several destinations in one pass: the rounds are scanned once and each destination collects its own
+ * journeys (what `raptor` would return for it alone). The search prunes only labels no destination can still use.
+ */
+export function raptorMany(
+  net: RoutingNetwork,
+  origin: Endpoint,
+  dests: readonly Endpoint[],
+  t0: number,
+  maxBuses: number,
+  o: PlannerOptions = PLANNER_DEFAULTS,
+  latestLeave = Infinity,
+  banned: ReadonlySet<RTrip> = new Set(),
+): RawJourney[][] {
   const n = net.stopIds.length;
   const arr: Float64Array[] = [new Float64Array(n).fill(Infinity)];
   const lab: (Label | null)[][] = [new Array<Label | null>(n).fill(null)];
   const best = new Float64Array(n).fill(Infinity);
+  const targets = dests.map(() => Infinity);
+  /** Arrivals at or after this help no destination. */
   let target = Infinity;
-  const out: RawJourney[] = [];
+  const out: RawJourney[][] = dests.map(() => []);
 
   let marked = new Set<number>();
   for (const [s, [ws, wm]] of [...origin].sort((a, b) => a[0] - b[0])) {
@@ -413,16 +438,19 @@ export function raptor(
     }
 
     // Destination: get off a bus at an egress stop, then walk.
-    let found: { s: number; v: number; e: [number, number] } | null = null;
-    for (const [s, e] of [...dest].sort((a, b) => a[0] - b[0])) {
-      if (curLab[s]?.kind !== "bus") continue;
-      const v = cur[s]! + e[0];
-      if (v < target && (!found || v < found.v)) found = { s, v, e };
-    }
-    if (found) {
-      target = found.v;
-      out.push({ buses: k, arrival: found.v, egressStop: found.s, egressWalkS: found.e[0], egressWalkM: found.e[1], legs: reconstruct(net, lab, k, found.s) });
-    }
+    dests.forEach((dest, d) => {
+      let found: { s: number; v: number; e: [number, number] } | null = null;
+      for (const [s, e] of [...dest].sort((a, b) => a[0] - b[0])) {
+        if (curLab[s]?.kind !== "bus") continue;
+        const v = cur[s]! + e[0];
+        if (v < targets[d]! && (!found || v < found.v)) found = { s, v, e };
+      }
+      if (found) {
+        targets[d] = found.v;
+        out[d]!.push({ buses: k, arrival: found.v, egressStop: found.s, egressWalkS: found.e[0], egressWalkM: found.e[1], legs: reconstruct(net, lab, k, found.s) });
+      }
+    });
+    target = Math.max(...targets);
     marked = next;
   }
   return out;
@@ -541,6 +569,38 @@ export interface PlanRequest {
   now?: number;
 }
 
+export interface PlanManyRequest extends Omit<PlanRequest, "to"> {
+  to: string[];
+}
+
+export interface DestinationResult {
+  /** The destination as given. */
+  to: string;
+  /** Where it was resolved to; absent when it could not be. */
+  destination?: PlaceRef;
+  /** Other geocoder answers for a place name. */
+  otherPlaces?: Place[];
+  itineraries: Itinerary[];
+  note?: string;
+  /** This destination failed; the others are unaffected. */
+  error?: { code: string; message: string; details?: unknown };
+}
+
+/** The answer to "one origin to several destinations", generic over operators: another provider returns the same shape. */
+export interface TripPlans {
+  /** Which operator's network these journeys are on. */
+  provider: string;
+  from: PlaceRef;
+  otherPlaces?: Place[];
+  date: string;
+  after: string;
+  timetable: TimetableInfo;
+  realtime: { applied: boolean; liveTrips: number };
+  assumptions: PlannerOptions;
+  /** One per destination, in input order. */
+  results: DestinationResult[];
+}
+
 export class PlannerService {
   /**
    * Routing networks per timetable and date. Keyed weakly by timetable: a network holds its timetable's trips, so
@@ -566,29 +626,31 @@ export class PlannerService {
     return net;
   }
 
-  async plan(req: PlanRequest): Promise<TripPlan> {
+  /** What every search of one request shares: options, network (with live times from now on) and the start time. */
+  private async setup(req: { date: string; after?: string; maxTransfers?: number; maxWalkM?: number; limit?: number; now?: number }, defaultLimit = PLANNER_DEFAULTS.limit) {
     const o: PlannerOptions = {
       ...PLANNER_DEFAULTS,
       maxTransfers: req.maxTransfers ?? PLANNER_DEFAULTS.maxTransfers,
       maxWalkM: req.maxWalkM ?? PLANNER_DEFAULTS.maxWalkM,
-      limit: req.limit ?? PLANNER_DEFAULTS.limit,
+      limit: req.limit ?? defaultLimit,
     };
     const now = req.now ?? Date.now();
     const index = await this.network.get();
     const t = await this.gtfs.get();
     const cover = coverage(t, dateToInt(req.date), [...new Set(index.lotByAgency.values())]);
     const base = this.networkFor(t, index, req.date);
+    return { o, now, index, cover, base };
+  }
 
-    const [from, to] = await Promise.all([this.endpoint(req.from, index, base, o), this.endpoint(req.to, index, base, o)]);
-    if (from.ref.stopId && from.ref.stopId === to.ref.stopId) throw badRequest("SAME_ORIGIN_AND_DESTINATION", "Origin and destination are the same stop.");
-
-    const today = lisbonNow(now).date;
-    const nowS = Math.round(now / 1000);
-    let t0 = Math.round((req.after ? lisbonToEpoch(req.date, req.after) : req.date === today ? now : lisbonToEpoch(req.date, "00:00")) / 1000);
+  /** The routing network for a search starting at t0 (epoch s): with live times when it starts about now or later. */
+  private async liveNetwork(s: { base: RoutingNetwork; index: NetworkIndex; now: number }, req: { date: string; after?: string }) {
+    const today = lisbonNow(s.now).date;
+    const nowS = Math.round(s.now / 1000);
+    let t0 = Math.round((req.after ? lisbonToEpoch(req.date, req.after) : req.date === today ? s.now : lisbonToEpoch(req.date, "00:00")) / 1000);
 
     // Live times, when the search starts about now or later: buses on the road are where their ETAs say.
     // Nobody can leave in the past, so the search then starts no earlier than now.
-    let net = base;
+    let net = s.base;
     let liveTrips = 0;
     let applied = false;
     if (t0 >= nowS - LIVE_GRACE_S) {
@@ -599,11 +661,21 @@ export class PlannerService {
         snapshot = null; // the timetable answer stands without live data
       }
       if (snapshot) {
-        ({ net, liveTrips } = withLiveTimes(base, snapshot, index, nowS));
+        ({ net, liveTrips } = withLiveTimes(s.base, snapshot, s.index, nowS));
         applied = true;
         t0 = Math.max(t0, nowS);
       }
     }
+    return { net, t0, liveTrips, applied };
+  }
+
+  async plan(req: PlanRequest): Promise<TripPlan> {
+    const { o, now, index, cover, base } = await this.setup(req);
+
+    const [from, to] = await Promise.all([this.endpoint(req.from, index, base, o), this.endpoint(req.to, index, base, o)]);
+    if (from.ref.stopId && from.ref.stopId === to.ref.stopId) throw badRequest("SAME_ORIGIN_AND_DESTINATION", "Origin and destination are the same stop.");
+
+    const { net, t0, liveTrips, applied } = await this.liveNetwork({ base, index, now }, req);
 
     // Repeated searches, each leaving just after the earliest departure found by the previous one.
     const raw: RawJourney[] = [];
@@ -647,11 +719,83 @@ export class PlannerService {
       assumptions: o,
       itineraries,
       backups,
-      ...(itineraries.length === 0
-        ? {
-            note: `No journey with at most ${o.maxTransfers} change(s) leaves within ${HORIZON_S / 3600} h. Try another time or date, more changes (maxTransfers), or a longer walk (maxWalk).`,
+      ...(itineraries.length === 0 ? { note: noJourneyNote(o) } : {}),
+    };
+  }
+
+  /**
+   * One origin to several destinations (at most MAX_DESTINATIONS), in input order. The origin is resolved once and each
+   * search round is scanned once for all destinations still looking; a destination that cannot be resolved gets its
+   * own error and does not fail the others. Each result's itineraries are those `plan` finds for it alone (no backups).
+   */
+  async planMany(req: PlanManyRequest): Promise<TripPlans> {
+    if (req.to.length === 0 || req.to.length > MAX_DESTINATIONS) {
+      throw badRequest("INVALID_DESTINATIONS", `Pass between 1 and ${MAX_DESTINATIONS} destinations.`);
+    }
+    const { o, now, index, cover, base } = await this.setup(req, MANY_DEFAULT_LIMIT);
+    const [from, ...settled] = await Promise.all([
+      this.endpoint(req.from, index, base, o),
+      ...req.to.map((input) => this.endpoint(input, index, base, o).then((value) => ({ value }), (error: unknown) => ({ error }))),
+    ]);
+    const tos = settled as ({ value: Awaited<ReturnType<PlannerService["endpoint"]>> } | { error: unknown })[];
+    const { net, t0, liveTrips, applied } = await this.liveNetwork({ base, index, now }, req);
+
+    interface Dest { input: string; to: Awaited<ReturnType<PlannerService["endpoint"]>>; raw: RawJourney[]; start: number; done: boolean }
+    const results: DestinationResult[] = new Array(req.to.length);
+    const dests = new Map<number, Dest>();
+    tos.forEach((r, i) => {
+      const input = req.to[i]!;
+      if ("error" in r) return void (results[i] = { to: input, itineraries: [], error: errorOf(r.error) });
+      if (from.ref.stopId && from.ref.stopId === r.value.ref.stopId) {
+        return void (results[i] = { to: input, destination: r.value.ref, itineraries: [], error: { code: "SAME_ORIGIN_AND_DESTINATION", message: "Origin and destination are the same stop." } });
+      }
+      dests.set(i, { input, to: r.value, raw: [], start: t0, done: false });
+    });
+
+    // Repeated searches as in `plan`; destinations leaving at the same start share a pass.
+    for (let round = 0; round < MAX_SEARCHES; round++) {
+      const groups = new Map<number, number[]>();
+      for (const [i, d] of dests) if (!d.done && d.start <= t0 + HORIZON_S) groups.set(d.start, [...(groups.get(d.start) ?? []), i]);
+      if (groups.size === 0) break;
+      for (const [start, ids] of groups) {
+        const found = raptorMany(net, from.stops, ids.map((i) => dests.get(i)!.to.stops), start, o.maxTransfers + 1, o);
+        ids.forEach((i, k) => {
+          const d = dests.get(i)!;
+          const js = found[k]!;
+          if (js.length === 0) d.done = true;
+          else {
+            d.raw.push(...js);
+            d.start = Math.min(...js.map((j) => leaveOf(net, j))) + 60;
           }
-        : {}),
+        });
+      }
+    }
+
+    for (const [i, d] of dests) {
+      const options = paretoAndSort(dedupe(d.raw.filter((j) => leaveOf(net, j) <= t0 + HORIZON_S)), net).slice(0, o.limit);
+      const ranked: { at: number[]; it: Itinerary }[] = options.map((j) => ({ at: [leaveOf(net, j), j.arrival, j.buses], it: this.format(j, net, index, from.ref, d.to.ref) }));
+      const walkOnly = walkOnlyOption(from.ref, d.to.ref, o, t0);
+      if (walkOnly) ranked.push({ at: [t0, walkOnly.arrival, 0], it: walkOnly.it });
+      ranked.sort((a, b) => a.at[0]! - b.at[0]! || a.at[1]! - b.at[1]! || a.at[2]! - b.at[2]!);
+      const itineraries = ranked.slice(0, o.limit).map((x) => x.it);
+      results[i] = {
+        to: d.input,
+        destination: d.to.ref,
+        ...(d.to.others.length ? { otherPlaces: d.to.others } : {}),
+        itineraries,
+        ...(itineraries.length === 0 ? { note: noJourneyNote(o) } : {}),
+      };
+    }
+    return {
+      provider: PROVIDER,
+      from: from.ref,
+      ...(from.others.length ? { otherPlaces: from.others } : {}),
+      date: req.date,
+      after: epochToLisbonIso(t0 * 1000),
+      timetable: cover,
+      realtime: { applied, liveTrips },
+      assumptions: o,
+      results,
     };
   }
 
@@ -769,6 +913,15 @@ export class PlannerService {
       legs,
     };
   }
+}
+
+const noJourneyNote = (o: PlannerOptions) =>
+  `No journey with at most ${o.maxTransfers} change(s) leaves within ${HORIZON_S / 3600} h. Try another time or date, more changes (maxTransfers), or a longer walk (maxWalk).`;
+
+function errorOf(e: unknown): { code: string; message: string; details?: unknown } {
+  if (e instanceof AppError) return { code: e.code, message: e.message, ...(e.details ? { details: e.details } : {}) };
+  if (e instanceof HubApiError) return { code: "HUB_ERROR", message: e.message };
+  throw e;
 }
 
 function stopRef(s: Stop): PlaceRef {

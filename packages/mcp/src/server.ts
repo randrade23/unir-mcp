@@ -41,6 +41,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "get_trip",
   "get_vehicles",
   "plan_trip",
+  "plan_trips",
   "get_alerts",
 ]);
 
@@ -233,6 +234,35 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
     (a) =>
       run(() =>
         api.get("/plan", { from: a.from, to: a.to, date: a.date, after: a.after, maxTransfers: a.maxTransfers, maxWalk: a.maxWalk, limit: a.limit }),
+      ),
+  );
+
+  register(
+    "plan_trips",
+    {
+      title: "Plan UNIR bus journeys from one origin to several destinations",
+      description:
+        "Like plan_trip, from one origin to up to 12 destinations in one call and one routing pass (the origin is resolved once; " +
+        "calling plan_trip once per destination is slower). Use it to compare candidate destinations, e.g. the bus leg from a place to " +
+        "several stations. Returns provider (\"unir\"), the resolved from, and results: one entry per destination, in the order given, " +
+        "each with to (as given), destination (where it resolved), otherPlaces, itineraries (the same itineraries as plan_trip, default 3 each) " +
+        "and note when none was found. A destination that cannot be resolved (unknown place, no stop nearby, same stop as the origin) has " +
+        "error {code, message} and empty itineraries; the others are unaffected. No backups: use plan_trip for those. Same rules as plan_trip: " +
+        "UNIR buses only, live times from now on.",
+      inputSchema: {
+        from: z.string().describe("Origin. " + ENDPOINT_DESC),
+        to: z.array(z.string()).min(1).max(12).describe("Destinations, 1 to 12, each as in plan_trip's to (stop id, \"lat,lon\" or place). Results come back in this order."),
+        date: z.string().optional().describe(DATE_DESC),
+        after: z.string().optional().describe('Leave from this time on, "HH:mm". Defaults to now when the date is today, else 00:00.'),
+        maxTransfers: z.number().int().min(0).max(3).optional().describe("Most changes of bus (default 2; 0 = direct only)."),
+        maxWalk: z.number().int().min(0).max(2000).optional().describe("Most metres (straight line) to walk to the first and from the last stop when from/to is a place (default 800)."),
+        limit: z.number().int().min(1).max(10).optional().describe("Max itineraries per destination (default 3)."),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    (a) =>
+      run(() =>
+        api.get("/plan-many", { from: a.from, to: a.to, date: a.date, after: a.after, maxTransfers: a.maxTransfers, maxWalk: a.maxWalk, limit: a.limit }),
       ),
   );
 

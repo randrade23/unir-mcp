@@ -8,6 +8,12 @@ import { cmp, cmpLineNumber, normalize, scoreText } from "../lib/text.js";
 import { buildNetworkIndex, type Line, type NetworkIndex, type Stop } from "./network-index.js";
 
 const NETWORK_TTL_MS = 60 * 60 * 1000;
+/**
+ * Geocoder answers are kept this long, per query text. The hub answers the same text one at a time (8 identical queries
+ * at once took 8x as long), so a caller asking about one place in parallel would otherwise queue behind itself.
+ */
+const GEOCODE_TTL_MS = 10 * 60 * 1000;
+const GEOCODE_CACHE_MAX = 200;
 /** A name from the geocoder borrows accents from data this close to the hit. */
 const ACCENT_RADIUS_M = 300;
 
@@ -42,8 +48,12 @@ export interface LineSearch {
 /** Loads and caches the static network (agencies, stops, lines) and answers searches over it. */
 export class NetworkService {
   private readonly index: Cached<NetworkIndex>;
+  private readonly geocodes = new Map<string, Cached<HubGeocodeResult[]>>();
 
-  constructor(private readonly hub: HubClient) {
+  constructor(
+    private readonly hub: HubClient,
+    private readonly now: () => number = Date.now,
+  ) {
     this.index = new Cached(() => this.loadIndex(), NETWORK_TTL_MS);
   }
 
@@ -117,6 +127,22 @@ export class NetworkService {
     return { lines: ranked.slice(0, limit).map((x) => x.l), truncated: ranked.length > limit };
   }
 
+  /** One hub geocoder call per distinct request within the TTL; concurrent callers share it. */
+  private geocode(path: string): Promise<HubGeocodeResult[]> {
+    let c = this.geocodes.get(path);
+    if (!c) {
+      if (this.geocodes.size >= GEOCODE_CACHE_MAX) this.geocodes.delete(this.geocodes.keys().next().value!);
+      c = new Cached(() => this.hub.get<HubGeocodeResult[]>(path), GEOCODE_TTL_MS, this.now);
+      this.geocodes.set(path, c);
+    }
+    const hit = c;
+    // A failed answer is not kept: the next caller asks the hub again.
+    return hit.get().catch((err: unknown) => {
+      if (this.geocodes.get(path) === hit) this.geocodes.delete(path);
+      throw err;
+    });
+  }
+
   /** "lat,lon" is used as is; anything else goes to the hub geocoder, restricted to the UNIR area. */
   async locate(near: string, index: NetworkIndex): Promise<{ place: Place; others: Place[] }> {
     const coords = parseLatLon(near);
@@ -125,7 +151,7 @@ export class NetworkService {
     }
     const box = networkBox(index);
     const qs = new URLSearchParams({ text: near.trim(), numResults: "20", place: `${box.centerLat},${box.centerLon}`, placeBias: "5" });
-    const results = await this.hub.get<HubGeocodeResult[]>(`/motis/geocode?${qs}`);
+    const results = await this.geocode(`/motis/geocode?${qs}`);
     const byPlace = new Map<Place, HubGeocodeResult>();
     const inArea = results
       .filter((r) => r.lat >= box.minLat && r.lat <= box.maxLat && r.lon >= box.minLon && r.lon <= box.maxLon)
@@ -201,7 +227,8 @@ export function scoreLine(l: Line, q: string): number {
  * How well a geocoded place accounts for the query, to re-rank the geocoder's fuzzy answers (higher is better):
  * 0 when some query word is in neither the name nor the area; otherwise a place whose area is only partly named
  * scores lower than one whose area is named whole. "Estação de Rio Tinto" -> "Praça da Estação" (area Rio Tinto) beats
- * "Estação de serviço" (area Fonte Boa e Rio Tinto, two words the query never said). Ties keep the geocoder's order.
+ * "Estação de serviço" (area Fonte Boa e Rio Tinto, two words the query never said). Of the names holding every word,
+ * those beginning with them (101) rank above the rest (100). Ties keep the geocoder's order.
  */
 export function placeFit(p: Place, q: string): number {
   const words = q.split(" ").filter(Boolean);
@@ -211,7 +238,10 @@ export function placeFit(p: Place, q: string): number {
   const has = (ws: string[], w: string) => ws.some((x) => x.startsWith(w));
   const fromArea = words.filter((w) => !has(name, w));
   if (!fromArea.every((w) => has(area, w))) return 0;
-  if (!fromArea.length) return 100;
+  // Every query word is in the name. One that begins with them ("Universidade de Aveiro") is the place asked for; one with
+  // words before them ("Livraria da Universidade de Aveiro") is something inside or near it. Among names that all begin
+  // with them, or none does, the geocoder's order decides ("Baguim do Monte", the parish, before "Baguim", a hamlet).
+  if (!fromArea.length) return words.every((w, i) => name[i]?.startsWith(w)) ? 101 : 100;
   const unnamed = area.filter((a) => !words.some((w) => a.startsWith(w))).length;
   return 99 - Math.min(unnamed, 98);
 }

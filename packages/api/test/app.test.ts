@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { haversineMeters, parseLatLon } from "../src/lib/geo.js";
+import { type Place, placeFit } from "../src/services/network.js";
 import { normalize } from "../src/lib/text.js";
 import { serviceTimeToEpoch } from "../src/lib/time.js";
 import { data, fixtureHub, NOW } from "./helpers.js";
@@ -75,6 +76,81 @@ describe("GET /stops", () => {
     expect(body.otherPlaces.map((p: Json) => p.name)).toEqual(["Igreja de Perafita"]);
     expect(body.stops[0].id).toBe("prg:mai:552");
     expect(calls.some((c) => c.startsWith("/motis/geocode?text=Igreja+da+Maia"))).toBe(true);
+  });
+
+  it("asks the hub geocoder once per place and 10 minutes, even when asked at once", async () => {
+    const geocode = [{ name: "Maia (Igreja)", lat: 41.2295, lon: -8.6208, areas: [{ name: "Cidade da Maia", adminLevel: 8, default: true }] }];
+    const { hub, calls } = fixtureHub({ "/motis/geocode": geocode });
+    let clock = NOW;
+    const app = createApp({ hub, now: () => clock });
+    const asks = () => calls.filter((c) => c.startsWith("/motis/geocode")).length;
+    await Promise.all(Array.from({ length: 8 }, () => get(app, "/stops?near=Igreja%20da%20Maia")));
+    expect(asks()).toBe(1);
+    await get(app, "/stops?near=Igreja%20da%20Maia&radius=100");
+    expect(asks()).toBe(1);
+    await get(app, "/stops?near=Outra%20Igreja");
+    expect(asks()).toBe(2);
+    clock += 11 * 60_000;
+    await get(app, "/stops?near=Igreja%20da%20Maia");
+    expect(asks()).toBe(3);
+  });
+
+  it("does not keep a failed geocoder answer", async () => {
+    let fail = true;
+    const { hub } = fixtureHub({});
+    const real = hub.get.bind(hub);
+    hub.get = (async (path: string) => {
+      if (path.startsWith("/motis/geocode") && fail) throw new Error("boom");
+      if (path.startsWith("/motis/geocode")) return [{ name: "Maia (Igreja)", lat: 41.2295, lon: -8.6208 }];
+      return real(path);
+    }) as typeof hub.get;
+    const app = createApp({ hub, now: () => NOW });
+    expect((await app.request("/stops?near=Igreja")).status).toBeGreaterThanOrEqual(500);
+    fail = false;
+    expect((await app.request("/stops?near=Igreja")).status).toBe(200);
+  });
+
+  describe("ranks the geocoder's answers", () => {
+    const hit = (name: string, area: string, lat = 41.2295, lon = -8.6208) => ({ name, lat, lon, areas: [{ name: area, adminLevel: 8, default: true }] });
+    const places = async (geocode: unknown[], near: string) => {
+      const { body } = await get(makeApp({ "/motis/geocode": geocode }).app, `/stops?near=${encodeURIComponent(near)}`);
+      return [body.place.name, ...(body.otherPlaces ?? []).map((p: Json) => p.name)];
+    };
+
+    it("puts a place named by the query above a place inside it that the geocoder lists first", async () => {
+      // Recorded 2026-12-18: the bookshop was answered as the place, the university third.
+      const geocode = [
+        hit("Livraria da Universidade de Aveiro", "Glória e Vera Cruz"),
+        hit("Biblioteca da Universidade de Aveiro", "Glória e Vera Cruz"),
+        hit("Universidade de Aveiro", "Glória e Vera Cruz"),
+        hit("Universidade de Aveiro", "Aradas"),
+        hit("Cantina de Santiago - Universidade de Aveiro", "Glória e Vera Cruz"),
+      ];
+      expect(await places(geocode, "Universidade de Aveiro")).toEqual([
+        "Universidade de Aveiro",
+        "Universidade de Aveiro",
+        "Livraria da Universidade de Aveiro",
+        "Biblioteca da Universidade de Aveiro",
+        "Cantina de Santiago - Universidade de Aveiro",
+      ]);
+    });
+
+    it("keeps the geocoder's order among names that begin with the query: the parish, not the hamlet named exactly", async () => {
+      const geocode = [hit("Baguim do Monte", "Rio Tinto"), hit("Baguim", "Alfena"), hit("Capela de Baguim", "Rio Tinto")];
+      expect(await places(geocode, "Baguim")).toEqual(["Baguim do Monte", "Baguim", "Capela de Baguim"]);
+      expect(await places([geocode[1], geocode[0]], "Baguim")).toEqual(["Baguim", "Baguim do Monte"]);
+    });
+
+    it("ranks by the words the name begins with, after accents, case and connecting words", () => {
+      const p = (name: string, area: string | null = null): Place => ({ name, area, latitude: 0, longitude: 0, source: "geocoder" });
+      const q = normalize("universidade de aveiro");
+      expect(placeFit(p("Universidade de Aveiro"), q)).toBe(101);
+      expect(placeFit(p("UNIVERSIDADE DE AVEIRO - Reitoria"), q)).toBe(101);
+      expect(placeFit(p("Livraria da Universidade de Aveiro"), q)).toBe(100);
+      expect(placeFit(p("Aveiro Universidade"), q)).toBe(100);
+      expect(placeFit(p("Universidade", "Aveiro"), q)).toBeLessThan(100);
+      expect(placeFit(p("Universidade do Porto"), q)).toBe(0);
+    });
   });
 
   describe("Rio Tinto train station (recorded hub data)", () => {

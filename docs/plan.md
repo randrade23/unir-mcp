@@ -97,6 +97,7 @@ GET /lines/:line/schedule?date=&direction=&stop=          (phase 2)
 GET /trips/:tripId?date=                                 (phase 3)
 GET /vehicles?line=&vehicleId=                            (phase 3)
 GET /plan?from=&to=&date=&after=&maxTransfers=&maxWalk=&limit=   (phase 4)
+GET /plan-many?from=&to=&to=&…&date=&after=&maxTransfers=&maxWalk=&limit=   (`plan_trips`: one origin, 1 to 12 destinations)
 GET /alerts?line=&stop=                                   (phase 4)
 ```
 

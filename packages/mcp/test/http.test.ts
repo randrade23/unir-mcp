@@ -17,6 +17,7 @@ const TOOLS = [
   "get_trip",
   "get_vehicles",
   "plan_trip",
+  "plan_trips",
   "get_alerts",
 ];
 
@@ -60,7 +61,7 @@ describe("HTTP transport", () => {
     expect(await res.json()).toEqual({ ok: true });
   });
 
-  it("initializes and lists all 9 tools, each annotated read-only", async () => {
+  it("initializes and lists all 10 tools, each annotated read-only", async () => {
     const client = await connect(`${await start()}/mcp`);
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOLS].sort());
@@ -93,7 +94,7 @@ describe("HTTP transport", () => {
     expect((await fetch(`${base}/mcp`, { ...init, headers: { ...init.headers, authorization: "Bearer wrong" } })).status).toBe(401);
     expect((await fetch(`${base}/mcp`, { method: "GET" })).status).toBe(401);
     const client = await connect(`${base}/mcp`, "secret");
-    expect((await client.listTools()).tools).toHaveLength(9);
+    expect((await client.listTools()).tools).toHaveLength(10);
   });
 });
 
@@ -119,7 +120,7 @@ describe("stdio entry", () => {
     await client.connect(
       new StdioClientTransport({ command: process.execPath, args: ["--import", "tsx", entry], env: { PATH: process.env.PATH ?? "" } }),
     );
-    expect((await client.listTools()).tools).toHaveLength(9);
+    expect((await client.listTools()).tools).toHaveLength(10);
   });
 
   it("rejects an unknown MCP_TRANSPORT", async () => {

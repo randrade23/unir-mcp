@@ -13,6 +13,7 @@ const EXPECTED = [
   "get_trip",
   "get_vehicles",
   "plan_trip",
+  "plan_trips",
   "get_alerts",
 ];
 

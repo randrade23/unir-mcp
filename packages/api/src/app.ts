@@ -44,7 +44,8 @@ function date(input: string | undefined, now: number): string {
 
 export function createApp(deps: AppDeps = {}) {
   const hub = deps.hub ?? new HubClient();
-  const network = new NetworkService(hub);
+  const now = deps.now ?? Date.now;
+  const network = new NetworkService(hub, now);
   const gtfs = new GtfsStore(hub, async () => (await network.get()).lotByAgency);
   const lines = new LineService(network, gtfs);
   const etas = new EtaStore(hub);
@@ -52,7 +53,6 @@ export function createApp(deps: AppDeps = {}) {
   const live = new LiveService(network, gtfs, etas, new VehicleStore(hub));
   const planner = new PlannerService(network, gtfs, etas);
   const alerts = new AlertService(hub, network);
-  const now = deps.now ?? Date.now;
   const today = () => dateToInt(lisbonNow(now()).date);
 
   const app = new Hono();
@@ -217,6 +217,39 @@ export function createApp(deps: AppDeps = {}) {
       const q = c.req.valid("query");
       return c.json(
         await planner.plan({
+          from: q.from,
+          to: q.to,
+          date: date(q.date, now()),
+          after: q.after,
+          maxTransfers: q.maxTransfers,
+          maxWalkM: q.maxWalk,
+          limit: q.limit,
+          now: now(),
+        }),
+      );
+    },
+  );
+
+  app.get(
+    "/plan-many",
+    zValidator(
+      "query",
+      z.object({
+        from: z.string().min(1),
+        // Repeated `to` parameters, one per destination.
+        to: z.union([z.string().min(1), z.array(z.string().min(1))]).transform((v) => (Array.isArray(v) ? v : [v])),
+        date: z.string().optional(),
+        after: timeParam,
+        maxTransfers: z.coerce.number().int().min(0).max(3).optional(),
+        maxWalk: z.coerce.number().int().min(0).max(2000).optional(),
+        limit: z.coerce.number().int().min(1).max(10).optional(),
+      }),
+      validationHook,
+    ),
+    async (c) => {
+      const q = c.req.valid("query");
+      return c.json(
+        await planner.planMany({
           from: q.from,
           to: q.to,
           date: date(q.date, now()),

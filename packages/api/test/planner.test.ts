@@ -3,7 +3,7 @@ import { createApp } from "../src/app.js";
 import { lisbonToEpoch } from "../src/lib/time.js";
 import { buildTimetable, type GtfsFiles } from "../src/services/gtfs.js";
 import { buildNetworkIndex } from "../src/services/network-index.js";
-import { buildRoutingNetwork, type Endpoint, raptor, type RawLeg } from "../src/services/planner.js";
+import { buildRoutingNetwork, type Endpoint, raptor, raptorMany, type RawLeg } from "../src/services/planner.js";
 import { data, eta, fixtureHub, NOW, PLAN_FILES, PLANNER_PLANS } from "./helpers.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -188,6 +188,101 @@ describe("GET /plan", () => {
     const a = await plan("from=prg:mat:111&to=prg:mai:518&after=07:30");
     const b = await plan("from=prg:mat:111&to=prg:mai:518&after=07:30");
     expect(JSON.stringify(a.body)).toBe(JSON.stringify(b.body));
+  });
+});
+
+async function planMany(qs: string, extra: Record<string, unknown> = {}): Promise<{ status: number; body: Json; calls: string[] }> {
+  const { hub, calls } = fixtureHub({ "/53JAZ/plans": PLANNER_PLANS, "/53JAZ/eta": [], ...extra });
+  const res = await createApp({ hub, now: () => NOW }).request(`/plan-many?${qs}`);
+  return { status: res.status, body: await res.json(), calls };
+}
+
+describe("GET /plan-many", () => {
+  const DESTS = ["prg:mai:518", "prg:mat:857", "prg:mat:229", "prg:mat:200"];
+  const toQs = (ds: string[]) => ds.map((d) => `to=${encodeURIComponent(d)}`).join("&");
+
+  it("answers each destination as plan does for it alone, in input order", async () => {
+    const many = await planMany(`from=prg:mat:111&${toQs(DESTS)}&after=07:30&limit=5`);
+    expect(many.status).toBe(200);
+    expect(many.body).toMatchObject({ provider: "unir", from: { type: "stop", stopId: "prg:mat:111" }, date: "2026-12-07" });
+    expect(many.body.results.map((r: Json) => r.to)).toEqual(DESTS);
+    for (const [i, d] of DESTS.entries()) {
+      const single = await plan(`from=prg:mat:111&to=${d}&after=07:30&limit=5`);
+      const r = many.body.results[i];
+      expect(r.itineraries.length).toBeGreaterThan(0);
+      expect(r.itineraries).toEqual(single.body.itineraries);
+      expect(r.destination).toEqual(single.body.to);
+      expect(r.error).toBeUndefined();
+    }
+    expect(many.body.results[0]).not.toHaveProperty("backups");
+  });
+
+  it("matches plan on a later day and with maxTransfers, repeated destinations included", async () => {
+    const ds = ["prg:mai:518", "prg:mai:518", "prg:mat:857"];
+    const many = await planMany(`from=prg:mat:111&${toQs(ds)}&date=2026-12-10&after=18:30&maxTransfers=1&limit=4`);
+    for (const [i, d] of ds.entries()) {
+      const single = await plan(`from=prg:mat:111&to=${d}&date=2026-12-10&after=18:30&maxTransfers=1&limit=4`);
+      expect(many.body.results[i].itineraries).toEqual(single.body.itineraries);
+    }
+  });
+
+  it("limits itineraries to 3 per destination by default", async () => {
+    const { body } = await planMany(`from=prg:mat:111&to=prg:mai:518&after=07:30`);
+    expect(body.results[0].itineraries).toHaveLength(3);
+    expect(body.assumptions.limit).toBe(3);
+  });
+
+  it("reports a destination that fails without failing the others", async () => {
+    const { status, body } = await planMany(`from=prg:mat:111&to=prg:mai:518&to=prg:mat:111&to=Nowhere%20Land&to=prg:zzz:999&after=07:30`, { "/motis/geocode": [] });
+    expect(status).toBe(200);
+    expect(body.results.map((r: Json) => [r.to, r.itineraries.length > 0, r.error?.code])).toEqual([
+      ["prg:mai:518", true, undefined],
+      ["prg:mat:111", false, "SAME_ORIGIN_AND_DESTINATION"],
+      ["Nowhere Land", false, "PLACE_NOT_FOUND"],
+      ["prg:zzz:999", false, expect.stringMatching(/STOP/)],
+    ]);
+    expect(body.results[1].destination).toMatchObject({ stopId: "prg:mat:111" });
+    expect(body.results[2].destination).toBeUndefined();
+  });
+
+  it("explains a destination with no journey", async () => {
+    const { body } = await planMany(`from=prg:mat:111&to=prg:mai:518&after=10:00`);
+    expect(body.results[0]).toMatchObject({ itineraries: [], note: expect.stringMatching(/No journey/) });
+  });
+
+  it("fails as a whole when the origin is wrong, and on 0 or more than 12 destinations", async () => {
+    expect((await planMany(`from=prg:zzz:999&to=prg:mai:518`)).status).toBeGreaterThanOrEqual(400);
+    expect((await planMany(`from=prg:mat:111`)).status).toBe(400);
+    const many = Array.from({ length: 13 }, () => "prg:mai:518");
+    const res = await planMany(`from=prg:mat:111&${toQs(many)}`);
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("INVALID_DESTINATIONS");
+    const ok = await planMany(`from=prg:mat:111&${toQs(many.slice(0, 12))}&after=07:30`);
+    expect(ok.status).toBe(200);
+    expect(ok.body.results).toHaveLength(12);
+  });
+
+  it("geocodes the origin once, and each distinct destination once", async () => {
+    const geocode = [{ name: "Cruz", lat: 41.2534, lon: -8.7068, areas: [{ name: "Perafita", adminLevel: 8, default: true }] }];
+    const { body, calls } = await planMany(`from=Cruz&to=prg:mai:518&to=Cruz&to=Cruz&after=07:55`, { "/motis/geocode": geocode });
+    expect(body.results).toHaveLength(3);
+    expect(calls.filter((c) => c.startsWith("/motis/geocode"))).toHaveLength(1);
+  });
+});
+
+describe("raptorMany", () => {
+  const index = buildNetworkIndex(data("agencies.json"), data("stops.json"), data("lines.json"));
+  const t = buildTimetable([{ ref: { planId: "PLANR", agencyId: "OP1VZ", lot: "UT3", activeFrom: 20261201, activeUntil: 20261231 }, files: PLAN_FILES.PLANR as GtfsFiles }]);
+  const net = buildRoutingNetwork(t, index, "2026-12-10");
+  const ep = (stop: string): Endpoint => new Map([[net.stopIndex.get(stop)!, [0, 0]]]);
+
+  it("returns, per destination, what raptor returns for it alone", () => {
+    const origin = ep("prg:mat:111");
+    const dests = ["prg:mai:518", "prg:mat:857", "prg:mat:229", "prg:mat:200"].map(ep);
+    const t0 = lisbonToEpoch("2026-12-10", "18:30") / 1000;
+    const many = raptorMany(net, origin, dests, t0, 3);
+    expect(many.map((js) => js.length).some((n) => n > 0)).toBe(true);
+    dests.forEach((d, i) => expect(many[i]).toEqual(raptor(net, origin, d, t0, 3)));
   });
 });
 
