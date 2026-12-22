@@ -169,12 +169,13 @@ export class NetworkService {
         return p;
       });
     const q = normalize(near);
-    // Places with a UNIR stop nearby come first: a name that exists in several parts of the country ("Espinho") is the one
-    // UNIR serves, not the namesake inside the same bounding box. Then the fit to the query; then a place that is named
-    // by its own area (the town "Espinho" in the area Espinho, not a shop in Gaia); then the geocoder's order.
+    // The fit to the query decides first: an exact match with no UNIR stop nearby still beats a weaker match elsewhere.
+    // Among equal fits, a place with a UNIR stop nearby comes first: a name that exists in several parts of the country
+    // ("Espinho") is the one UNIR serves, not the namesake inside the same bounding box. Then a place named by its own
+    // area (the town "Espinho" in the area Espinho, not a shop in Gaia); then the geocoder's order.
     const ranked = inArea
       .map((p, i) => ({ p, i, fit: placeFit(p, q), served: hasStopNear(index, p, SERVED_RADIUS_M), named: namedByArea(byPlace.get(p), q) }))
-      .sort((a, b) => Number(b.served) - Number(a.served) || b.fit - a.fit || Number(b.named) - Number(a.named) || a.i - b.i);
+      .sort((a, b) => b.fit - a.fit || Number(b.served) - Number(a.served) || Number(b.named) - Number(a.named) || a.i - b.i);
     const accented = (p: Place, hit: HubGeocodeResult | undefined): Place => {
       const name = restoreAccents(p.name, accentSources(p, hit, results, index));
       return name === p.name ? p : { ...p, name };

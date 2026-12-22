@@ -174,6 +174,12 @@ describe("GET /stops", () => {
         expect(body.place.name).toBe("Espinho");
       });
 
+      it("does not let a weaker match that has stops nearby beat an exact match that has none", async () => {
+        const geocode = [named("Livraria Espinho", "Maia", maia), named("Espinho", "Espinho", far)];
+        const { body } = await get(makeApp({ "/motis/geocode": geocode }).app, "/stops?near=Espinho");
+        expect(body.place).toMatchObject({ name: "Espinho", latitude: far.lat });
+      });
+
       it("keeps today's answer when the only candidate is outside the area: no stops nearby", async () => {
         const { app } = makeApp({ "/motis/geocode": [named("Espinho", "Espinho", far)], "/53JAZ/plans": PLANNER_PLANS, "/53JAZ/eta": [] });
         const stops = await get(app, "/stops?near=Espinho");
