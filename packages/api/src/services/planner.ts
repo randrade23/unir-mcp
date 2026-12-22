@@ -488,8 +488,10 @@ export interface PlaceRef {
   stopId?: string;
   name: string;
   municipality?: string | null;
-  /** Geocoder's area for a place (a parish or town), not necessarily a municipality. */
+  /** For a place: the town or parish to name it by ("Porto"), not necessarily a municipality. */
   area?: string | null;
+  /** For a place: the union of parishes it is in, when `area` names something else. */
+  parish?: string;
   latitude: number | null;
   longitude: number | null;
   source?: Place["source"];
@@ -832,6 +834,7 @@ export class PlannerService {
         longitude: p.longitude,
         source: p.source,
         area: p.area,
+        ...(p.parish ? { parish: p.parish } : {}),
         ...(p.partialMatch ? { partialMatch: p.partialMatch } : {}),
       },
       stops,

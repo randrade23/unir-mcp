@@ -1,6 +1,7 @@
 import { type HubClient } from "../hub/client.js";
 import type { HubAgency, HubGeocodeResult, HubLine, HubStop } from "../hub/types.js";
 import { restoreAccents } from "../lib/accents.js";
+import { placeArea } from "../lib/areas.js";
 import { Cached } from "../lib/cache.js";
 import { badRequest, notFound } from "../lib/errors.js";
 import { haversineMeters, parseLatLon } from "../lib/geo.js";
@@ -25,7 +26,10 @@ export interface StopHit extends Stop {
 
 export interface Place {
   name: string;
+  /** The town or parish to name the place by ("Porto"), never a list of merged parishes. */
   area: string | null;
+  /** The union of parishes the place is in, when `area` names something else ("Cedofeita, Santo Ildefonso, … e Vitória"). */
+  parish?: string;
   latitude: number;
   longitude: number;
   source: "coordinates" | "geocoder";
@@ -176,11 +180,13 @@ export class NetworkService {
     const ranked = inArea
       .map((p, i) => ({ p, i, fit: placeFit(p, q), served: hasStopNear(index, p, SERVED_RADIUS_M), named: namedByArea(byPlace.get(p), q) }))
       .sort((a, b) => b.fit - a.fit || Number(b.served) - Number(a.served) || Number(b.named) - Number(a.named) || a.i - b.i);
-    const accented = (p: Place, hit: HubGeocodeResult | undefined): Place => {
+    // Ranking reads the geocoder's own area (the parish); the answer names the place as people do.
+    const shown = (p: Place, hit: HubGeocodeResult | undefined): Place => {
       const name = restoreAccents(p.name, accentSources(p, hit, results, index));
-      return name === p.name ? p : { ...p, name };
+      const { area, parish } = placeArea(hit?.areas);
+      return { ...p, name, area, ...(parish ? { parish } : {}) };
     };
-    const [first, ...rest] = ranked.map((x) => ({ ...x, p: accented(x.p, byPlace.get(x.p)) }));
+    const [first, ...rest] = ranked.map((x) => ({ ...x, p: shown(x.p, byPlace.get(x.p)) }));
     if (!first) throw notFound("PLACE_NOT_FOUND", `No place called "${near}" was found in the UNIR area. Try another name or pass "lat,lon".`);
     const place = first.fit > 0 ? first.p : { ...first.p, partialMatch: true as const };
     return { place, others: rest.slice(0, 4).map((x) => x.p) };

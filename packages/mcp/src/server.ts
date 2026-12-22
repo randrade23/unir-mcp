@@ -80,7 +80,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
         "departing from it. Many names repeat across the network, and stops on opposite sides of a road share name and lines: use " +
         "locality/municipality and the directions to pick the right one. With near, results are within radius and sorted by distance; when near is a place " +
         "name it is geocoded, and the response shows the place used (place) and other matches (otherPlaces); pass \"lat,lon\" to be exact. " +
-        "place.partialMatch: true means no geocoded answer had every word of near: check the place's name and area before trusting it.",
+        "place.partialMatch: true means no geocoded answer had every word of near: check the place's name and area before trusting it. " +
+        "A place's area is its town or parish as people name it (\"Porto\", not a union of parishes); parish, when present, is that union.",
       inputSchema: {
         query: z.string().optional().describe('Stop name or part of it, accents/case ignored (e.g. "Maia Igreja"). A stop id also works.'),
         municipality: z.string().optional().describe('Only stops in this municipality, e.g. "Matosinhos".'),
@@ -134,7 +135,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
         "Departures from one stop (all UNIR lots serving it), in time order: line, headsign, scheduled time and, for buses already on the " +
         "road, the live ETA, delay in minutes and vehicle. realtime=false rows are timetable only (the bus has no live data yet). Buses that " +
         "end their trip at this stop are not departures (counted in arrivalsOnly). timetable.lotsWithoutTimetable lists lots whose buses " +
-        "are missing because they publish no timetable for the date. Future dates give the timetable.",
+        "are missing because they publish no timetable for the date, and timetable.lotsWithoutService lots whose timetable runs no trip " +
+        "on it (on a weekday, likely a gap in the published timetable: say so). Future dates give the timetable.",
       inputSchema: {
         stop: z.string().describe(STOP_DESC),
         date: z.string().optional().describe(DATE_DESC),
@@ -219,7 +221,10 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
         "but arrive later, which the itineraries hide, each with its best way on: worth taking if one comes first or that itinerary's " +
         "bus runs late. None uses an itinerary's own first bus, and each beats waiting for the next itinerary. " +
         "Changes allow at least 2 minutes; walking is 1.2 m/s on 1.3x the straight line. Only UNIR buses: " +
-        "for trains use the CP tools, and Metro do Porto / STCP are not covered. timetable.lotsWithoutTimetable lists lots left out.",
+        "for trains use the CP tools, and Metro do Porto / STCP are not covered. timetable.lotsWithoutTimetable lists lots with no " +
+        "timetable for the date and timetable.lotsWithoutService lots whose timetable runs no trip on it: their buses are left out (on a " +
+        "weekday, likely a gap in the published timetable: say so, as a direct bus of that lot may be missing). from/to.area names a " +
+        "place's town or parish; parish, when present, the union of parishes it is officially in.",
       inputSchema: {
         from: z.string().describe("Origin. " + ENDPOINT_DESC),
         to: z.string().describe("Destination. " + ENDPOINT_DESC),
@@ -248,7 +253,7 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
         "each with to (as given), destination (where it resolved), otherPlaces, itineraries (the same itineraries as plan_trip, default 3 each) " +
         "and note when none was found. A destination that cannot be resolved (unknown place, no stop nearby, same stop as the origin) has " +
         "error {code, message} and empty itineraries; the others are unaffected. No backups: use plan_trip for those. Same rules as plan_trip: " +
-        "UNIR buses only, live times from now on.",
+        "UNIR buses only, live times from now on, timetable.lotsWithoutTimetable / lotsWithoutService.",
       inputSchema: {
         from: z.string().describe("Origin. " + ENDPOINT_DESC),
         to: z.array(z.string()).min(1).max(12).describe("Destinations, 1 to 12, each as in plan_trip's to (stop id, \"lat,lon\" or place). Results come back in this order."),

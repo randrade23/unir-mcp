@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { HubEta } from "../src/hub/types.js";
-import { buildTimetable, forEachRow, type GtfsFiles, type PlanRef, serviceCalendar } from "../src/services/gtfs.js";
+import { buildTimetable, coverage, forEachRow, type GtfsFiles, type PlanRef, serviceCalendar } from "../src/services/gtfs.js";
 import { buildEtaSnapshot, etaKey } from "../src/services/realtime.js";
-import { PLAN_FILES } from "./helpers.js";
+import { fixture, PLAN_FILES } from "./helpers.js";
 
 const ref = (planId: string, agencyId: string, lot: string, from: number, until: number): PlanRef => ({ planId, agencyId, lot, activeFrom: from, activeUntil: until });
 
@@ -84,5 +84,31 @@ describe("buildEtaSnapshot", () => {
     expect(s.byKey.has(etaKey("T", 1)) && s.byKey.has(etaKey("T", 2))).toBe(true);
     expect(s.byKey.has(etaKey("U", 1))).toBe(false);
     expect(s.unreliable.has(etaKey("U", 1))).toBe(true);
+  });
+});
+
+describe("coverage", () => {
+  // UT4's plan 9PBPN (recorded 2026-12-22) removes its only weekday service from 21 to 31 Dec; UT5's runs on.
+  const rec = fixture<{ planFiles: Record<string, GtfsFiles> }>("espinho-casa-da-musica.json");
+  const t = buildTimetable([
+    { ref: ref("9PBPN", "VZAS3", "UT4", 20261111, 20261231), files: rec.planFiles["9PBPN"]! },
+    { ref: ref("6QSUJ", "8NDX4", "UT5", 20261111, 20261231), files: rec.planFiles["6QSUJ"]! },
+  ]);
+  const all = ["UT1", "UT2", "UT3", "UT4", "UT5", "UT6"];
+
+  it("lists lots whose timetable covers the date but runs no trip on it", () => {
+    expect(coverage(t, 20261223, all)).toMatchObject({ lotsWithoutTimetable: ["UT1", "UT2", "UT3", "UT6"], lotsWithoutService: ["UT4"] });
+    expect(coverage(t, 20261218, all).lotsWithoutService).toEqual([]);
+    // 25 Dec, a holiday: neither lot runs a trip in the excerpt.
+    expect(coverage(t, 20261225, all).lotsWithoutService).toEqual(["UT4", "UT5"]);
+  });
+
+  it("does not count a service with dates but no trip", () => {
+    // UT4's Saturday service, from its calendar.txt, without any of its trips.
+    const files = { ...rec.planFiles["9PBPN"]! };
+    files["calendar.txt"] += "ut4:AS,0,0,0,0,0,1,0,20260901,20270915\n";
+    const sat = buildTimetable([{ ref: ref("9PBPN", "VZAS3", "UT4", 20261111, 20261231), files }]);
+    expect(sat.serviceDates.get("[9PBPN][VZAS3]ut4:AS")!.has(20261219)).toBe(true);
+    expect(coverage(sat, 20261219, ["UT4"]).lotsWithoutService).toEqual(["UT4"]);
   });
 });

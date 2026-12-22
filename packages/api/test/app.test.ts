@@ -4,7 +4,7 @@ import { haversineMeters, parseLatLon } from "../src/lib/geo.js";
 import { type Place, placeFit } from "../src/services/network.js";
 import { normalize } from "../src/lib/text.js";
 import { serviceTimeToEpoch } from "../src/lib/time.js";
-import { data, fixtureHub, NOW, PLANNER_PLANS } from "./helpers.js";
+import { data, espinhoHub, fixtureHub, NOW, PLANNER_PLANS } from "./helpers.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -211,6 +211,31 @@ describe("GET /stops", () => {
       expect(placeFit(p("Aveiro Universidade"), q)).toBe(100);
       expect(placeFit(p("Universidade", "Aveiro"), q)).toBeLessThan(100);
       expect(placeFit(p("Universidade do Porto"), q)).toBe(0);
+    });
+  });
+
+  describe("names a place by its town or parish, not by a union of parishes", () => {
+    it("Casa da Música is in Porto; the union stays as parish (recorded 2026-12-22)", async () => {
+      const app = createApp({ hub: espinhoHub().hub, now: () => NOW });
+      const { body } = await get(app, `/stops?near=${encodeURIComponent("Casa da Música")}`);
+      expect(body.place).toMatchObject({ name: "Casa da Música", area: "Porto", parish: "Cedofeita, Santo Ildefonso, Sé, Miragaia, São Nicolau e Vitória" });
+      expect(body.otherPlaces.map((p: Json) => p.area)).not.toContain("Cedofeita, Santo Ildefonso, Sé, Miragaia, São Nicolau e Vitória");
+      const espinho = (await get(app, "/stops?near=Espinho")).body.place;
+      expect(espinho).toMatchObject({ name: "Espinho", area: "Espinho" });
+      expect(espinho.parish).toBeUndefined();
+    });
+
+    it("still ranks by the parish the geocoder gives: Rio Tinto (Gondomar) over Fonte Boa e Rio Tinto (Esposende)", async () => {
+      const { body } = await get(
+        makeApp({
+          "/53JAZ/network/stops": [...data<unknown[]>("stops.json"), ...data<unknown[]>("stops-rio-tinto.json")],
+          "/motis/geocode": data<unknown[]>("geocode-estacao-rio-tinto.json"),
+        }).app,
+        "/stops?near=Esta%C3%A7%C3%A3o%20de%20Rio%20Tinto&radius=300",
+      );
+      expect(body.place).toMatchObject({ name: "Praça da Estação", area: "Rio Tinto" });
+      const esposende = body.otherPlaces.find((p: Json) => p.name === "Estação de serviço");
+      expect(esposende).toMatchObject({ area: "Esposende", parish: "Fonte Boa e Rio Tinto" });
     });
   });
 
