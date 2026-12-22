@@ -20,6 +20,12 @@ export class ApiClient {
     private readonly token?: string,
   ) {}
 
+  /** Whether the API container answers its own /healthz (local: it never touches the operator's service). */
+  async ping(timeoutMs = 2_000): Promise<void> {
+    const res = await fetch(this.baseUrl.replace(/\/$/, "") + "/healthz", { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) throw new Error(`API /healthz answered ${res.status}`);
+  }
+
   get<T>(path: string, query?: Query): Promise<T> {
     return this.request<T>("GET", withQuery(path, query));
   }

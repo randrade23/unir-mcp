@@ -53,6 +53,7 @@ node scripts/smoke.mjs http://127.0.0.1:8798/mcp     # lists the tools, asserts 
 ```
 
 - `POST /mcp` is the MCP endpoint (GET and DELETE answer 405). `GET /healthz` returns `{"ok":true}` and never touches the upstream hub.
+- `GET /readyz` (no auth) is 200 when the API container answers its own `/healthz` and 503 when it does not (checked with a 2 s timeout, cached 5 s, 2 s after a failure); it never touches the operator's service, so an upstream outage keeps it ready. Docker healthchecks stay on `/healthz`, so a down API never restarts the MCP container.
 - With `MCP_HTTP_TOKEN` set, `/mcp` requires `Authorization: Bearer <token>` (401 otherwise); `/healthz` stays open.
 - With `MCP_READONLY=1`, only tools marked read-only are registered. Every current tool is read-only (and carries `readOnlyHint`), so today this changes nothing; it keeps parity with cp-mcp.
 - The API also answers `GET /healthz` (as well as `/health`). It holds no state on disk and loads the network and timetables on first use: about 20 MB when idle, about 430 MB after the first `plan_trip`, which takes about 5 s. Give the API container at least 768 MB.
