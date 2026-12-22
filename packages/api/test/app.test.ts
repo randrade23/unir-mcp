@@ -4,7 +4,7 @@ import { haversineMeters, parseLatLon } from "../src/lib/geo.js";
 import { type Place, placeFit } from "../src/services/network.js";
 import { normalize } from "../src/lib/text.js";
 import { serviceTimeToEpoch } from "../src/lib/time.js";
-import { data, fixtureHub, NOW } from "./helpers.js";
+import { data, fixtureHub, NOW, PLANNER_PLANS } from "./helpers.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -139,6 +139,67 @@ describe("GET /stops", () => {
       const geocode = [hit("Baguim do Monte", "Rio Tinto"), hit("Baguim", "Alfena"), hit("Capela de Baguim", "Rio Tinto")];
       expect(await places(geocode, "Baguim")).toEqual(["Baguim do Monte", "Baguim", "Capela de Baguim"]);
       expect(await places([geocode[1], geocode[0]], "Baguim")).toEqual(["Baguim", "Baguim do Monte"]);
+    });
+
+    describe("prefers places inside the area UNIR serves", () => {
+      // The fixture network spans Gaia to Maia; 41.05,-8.70 is inside its bounding box but over 1 km from every stop,
+      // like the parish "Espinho" near Braga is inside the live network's box.
+      const far = { lat: 41.05, lon: -8.7 };
+      const named = (name: string, area: string, at: { lat: number; lon: number }, extra: string[] = []) => ({
+        name,
+        ...at,
+        areas: [...extra.map((n) => ({ name: n, adminLevel: 7 })), { name: area, adminLevel: 8, default: true }],
+      });
+      const maia = { lat: 41.2295, lon: -8.6208 };
+
+      it("answers the namesake that has UNIR stops nearby, not the one listed first that has none", async () => {
+        const geocode = [named("Espinho", "Espinho", far, ["Braga"]), named("Espinho", "Espinho", maia, ["Aveiro"])];
+        const { body } = await get(makeApp({ "/motis/geocode": geocode }).app, "/stops?near=Espinho");
+        expect(body.place).toMatchObject({ latitude: maia.lat, longitude: maia.lon });
+        expect(body.stops.length).toBeGreaterThan(0);
+        expect(body.otherPlaces).toEqual([expect.objectContaining({ latitude: far.lat })]);
+      });
+
+      it("plans to the served namesake instead of failing with NO_STOPS_NEARBY", async () => {
+        const geocode = [named("Espinho", "Espinho", far), named("Espinho", "Espinho", maia)];
+        const { app } = makeApp({ "/motis/geocode": geocode, "/53JAZ/plans": PLANNER_PLANS, "/53JAZ/eta": [] });
+        const res = await app.request("/plan?from=Espinho&to=prg:mai:518&after=07:55");
+        expect(res.status).not.toBe(404);
+        expect(((await res.json()) as Json).from).toMatchObject({ type: "place", latitude: maia.lat });
+      });
+
+      it("still prefers the town named by its own area over a shop of that name elsewhere in the area", async () => {
+        const geocode = [named("Espinho Cópia", "Mafamude", maia, ["Vila Nova de Gaia"]), named("Espinho", "Espinho", { lat: 41.2296, lon: -8.6207 })];
+        const { body } = await get(makeApp({ "/motis/geocode": geocode }).app, "/stops?near=Espinho");
+        expect(body.place.name).toBe("Espinho");
+      });
+
+      it("does not let a weaker match that has stops nearby beat an exact match that has none", async () => {
+        const geocode = [named("Livraria Espinho", "Maia", maia), named("Espinho", "Espinho", far)];
+        const { body } = await get(makeApp({ "/motis/geocode": geocode }).app, "/stops?near=Espinho");
+        expect(body.place).toMatchObject({ name: "Espinho", latitude: far.lat });
+      });
+
+      it("keeps today's answer when the only candidate is outside the area: no stops nearby", async () => {
+        const { app } = makeApp({ "/motis/geocode": [named("Espinho", "Espinho", far)], "/53JAZ/plans": PLANNER_PLANS, "/53JAZ/eta": [] });
+        const stops = await get(app, "/stops?near=Espinho");
+        expect(stops.body.place).toMatchObject({ latitude: far.lat });
+        expect(stops.body.stops).toEqual([]);
+        const plan = await get(app, "/plan?from=Espinho&to=prg:mai:518&after=07:55");
+        expect(plan.status).toBe(404);
+        expect(plan.body.error?.code ?? plan.body.code).toBe("NO_STOPS_NEARBY");
+      });
+
+      it("keeps the fit and the geocoder's order when every candidate is inside the area", async () => {
+        const geocode = [named("Baguim do Monte", "Rio Tinto", maia), named("Baguim", "Alfena", maia), named("Capela de Baguim", "Rio Tinto", maia)];
+        expect(await places(geocode, "Baguim")).toEqual(["Baguim do Monte", "Baguim", "Capela de Baguim"]);
+      });
+
+      it("does not touch coordinates or exact stop ids", async () => {
+        const { app } = makeApp({ "/motis/geocode": [named("Espinho", "Espinho", maia)] });
+        expect((await get(app, `/stops?near=${far.lat},${far.lon}`)).body.place).toMatchObject({ source: "coordinates", latitude: far.lat });
+        expect((await get(app, "/stops?query=maia%20igreja")).body.stops[0].id).toBe("prg:mai:552");
+      });
     });
 
     it("ranks by the words the name begins with, after accents, case and connecting words", () => {

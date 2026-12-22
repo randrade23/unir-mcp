@@ -16,6 +16,8 @@ const GEOCODE_TTL_MS = 10 * 60 * 1000;
 const GEOCODE_CACHE_MAX = 200;
 /** A name from the geocoder borrows accents from data this close to the hit. */
 const ACCENT_RADIUS_M = 300;
+/** A geocoded place is "served" when a UNIR stop is this close: the network's own data says it is in the area UNIR covers. */
+const SERVED_RADIUS_M = 1000;
 
 export interface StopHit extends Stop {
   distanceM?: number;
@@ -167,7 +169,13 @@ export class NetworkService {
         return p;
       });
     const q = normalize(near);
-    const ranked = inArea.map((p, i) => ({ p, i, fit: placeFit(p, q) })).sort((a, b) => b.fit - a.fit || a.i - b.i);
+    // The fit to the query decides first: an exact match with no UNIR stop nearby still beats a weaker match elsewhere.
+    // Among equal fits, a place with a UNIR stop nearby comes first: a name that exists in several parts of the country
+    // ("Espinho") is the one UNIR serves, not the namesake inside the same bounding box. Then a place named by its own
+    // area (the town "Espinho" in the area Espinho, not a shop in Gaia); then the geocoder's order.
+    const ranked = inArea
+      .map((p, i) => ({ p, i, fit: placeFit(p, q), served: hasStopNear(index, p, SERVED_RADIUS_M), named: namedByArea(byPlace.get(p), q) }))
+      .sort((a, b) => b.fit - a.fit || Number(b.served) - Number(a.served) || Number(b.named) - Number(a.named) || a.i - b.i);
     const accented = (p: Place, hit: HubGeocodeResult | undefined): Place => {
       const name = restoreAccents(p.name, accentSources(p, hit, results, index));
       return name === p.name ? p : { ...p, name };
@@ -244,6 +252,28 @@ export function placeFit(p: Place, q: string): number {
   if (!fromArea.length) return words.every((w, i) => name[i]?.startsWith(w)) ? 101 : 100;
   const unnamed = area.filter((a) => !words.some((w) => a.startsWith(w))).length;
   return 99 - Math.min(unnamed, 98);
+}
+
+/** Whether some UNIR stop is within `radiusM` of the place. */
+function hasStopNear(index: NetworkIndex, p: Place, radiusM: number): boolean {
+  // About 111 km per degree of latitude: a cheap box test before the exact distance.
+  const dLat = radiusM / 111_000;
+  const dLon = dLat / Math.max(0.1, Math.cos((p.latitude * Math.PI) / 180));
+  for (const s of index.stops) {
+    if (Math.abs(s.latitude - p.latitude) > dLat || Math.abs(s.longitude - p.longitude) > dLon) continue;
+    if (haversineMeters(p.latitude, p.longitude, s.latitude, s.longitude) <= radiusM) return true;
+  }
+  return false;
+}
+
+/** Whether every word of the query is in one of the hit's areas (any level): the hit is the place its area is named after. */
+function namedByArea(hit: HubGeocodeResult | undefined, q: string): boolean {
+  const words = q.split(" ").filter(Boolean);
+  if (!words.length) return false;
+  return (hit?.areas ?? []).some((a) => {
+    const area = normalize(a.name).split(" ");
+    return words.every((w) => area.some((x) => x.startsWith(w)));
+  });
 }
 
 function networkBox(index: NetworkIndex) {
