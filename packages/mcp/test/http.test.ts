@@ -68,6 +68,18 @@ describe("HTTP transport", () => {
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
+  it("serves /readyz without auth: 200 while the API answers, 503 when it does not", async () => {
+    for (const [up, status] of [[true, 200], [false, 503]] as const) {
+      const fake = { ping: async () => { if (!up) throw new Error("ECONNREFUSED"); } } as unknown as ApiClient;
+      const s = await startHttpServer(fake, { host: "127.0.0.1", port: 0, token: "secret" });
+      running.push(s);
+      const res = await fetch(`http://127.0.0.1:${s.port}/readyz`);
+      expect(res.status).toBe(status);
+      expect(await res.json()).toEqual(up ? { ready: true } : { ready: false, error: "API unreachable" });
+      expect((await fetch(`http://127.0.0.1:${s.port}/healthz`)).status).toBe(200);
+    }
+  });
+
   it("calls a tool through the mocked API client", async () => {
     const client = await connect(`${await start()}/mcp`);
     const res = await client.callTool({ name: "find_lines", arguments: { query: "5001" } });

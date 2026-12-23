@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { ApiClient } from "./api-client.js";
 import { logRequestError } from "./log.js";
+import { cachedReady } from "./ready.js";
 import { createServer, type ServerOptions } from "./server.js";
 
 export interface HttpOptions extends ServerOptions {
@@ -50,6 +51,7 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 
 /** Stateless MCP over Streamable HTTP: every POST /mcp gets a fresh server and transport. */
 export async function startHttpServer(api: ApiClient, opts: HttpOptions): Promise<RunningHttpServer> {
+  const ready = cachedReady(() => api.ping());
   const server = createHttpServer(async (req, res) => {
     const startedAt = Date.now();
     let body: unknown;
@@ -58,6 +60,11 @@ export async function startHttpServer(api: ApiClient, opts: HttpOptions): Promis
       if (path === "/healthz") {
         if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD" });
         return json(res, 200, { ok: true });
+      }
+      if (path === "/readyz") {
+        if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD" });
+        const r = await ready();
+        return json(res, r.ready ? 200 : 503, r);
       }
       if (path !== "/mcp") return json(res, 404, { error: "Not found" });
       if (opts.token && !authorized(req, opts.token)) {
