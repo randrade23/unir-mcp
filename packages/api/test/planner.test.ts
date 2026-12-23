@@ -4,7 +4,7 @@ import { lisbonToEpoch } from "../src/lib/time.js";
 import { buildTimetable, type GtfsFiles } from "../src/services/gtfs.js";
 import { buildNetworkIndex } from "../src/services/network-index.js";
 import { buildRoutingNetwork, type Endpoint, raptor, raptorMany, type RawLeg } from "../src/services/planner.js";
-import { data, eta, fixtureHub, NOW, PLAN_FILES, PLANNER_PLANS } from "./helpers.js";
+import { data, espinhoHub, eta, fixtureHub, NOW, PLAN_FILES, PLANNER_PLANS } from "./helpers.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -188,6 +188,60 @@ describe("GET /plan", () => {
     const a = await plan("from=prg:mat:111&to=prg:mai:518&after=07:30");
     const b = await plan("from=prg:mat:111&to=prg:mai:518&after=07:30");
     expect(JSON.stringify(a.body)).toBe(JSON.stringify(b.body));
+  });
+});
+
+describe("GET /plan, Espinho to Casa da Música (recorded 2026-12-22)", () => {
+  // Asked on 22 Dec for "amanhã às 8h": the only answer was 2031 to Santa Maria da Feira and 2046 back north, 08:01 -> 09:48.
+  // The direct 9511 (Espinho (Estação Vouga) - Boavista (Casa da Música), UT4) is in the data, but only on service ut4:AU,
+  // which UT4's plan 9PBPN removes on every weekday from 21 to 31 Dec. UT4 has no other weekday service, so it runs no trip
+  // at all on those days, while UT5 switches to its school-holiday service (FE-U), which is how 2046 runs on the 23rd.
+  const ask = async (date: string, after: string, edit?: Parameters<typeof espinhoHub>[0]) => {
+    const { hub } = espinhoHub(edit);
+    const res = await createApp({ hub, now: () => NOW }).request(`/plan?from=Espinho&to=${encodeURIComponent("Casa da Música")}&date=${date}&after=${after}`);
+    expect(res.status).toBe(200);
+    return (await res.json()) as Json;
+  };
+  const lines = (body: Json) => body.itineraries.map((i: Json) => [i.leaveTime, i.arriveTime, i.legs.filter((l: Json) => l.mode === "bus").map((l: Json) => l.line).join("+")]);
+
+  it("takes the direct 9511 on a school day", async () => {
+    const body = await ask("2026-12-18", "07:15");
+    expect(lines(body)[0]).toEqual(["07:30", "08:21", "9511"]);
+    expect(lines(body).map((x: string[]) => x[2])).not.toContain("2031+2046");
+    expect(body.timetable.lotsWithoutService).toEqual([]);
+  });
+
+  it("on 23 Dec finds only the detour, and says that UT4 runs no trip that day", async () => {
+    const body = await ask("2026-12-23", "08:00");
+    expect(lines(body)).toEqual([["08:01", "09:48", "2031+2046"]]);
+    expect(legsOf(body.itineraries[0])).toEqual([
+      "walk 709m",
+      "2031@prg:esp:116>prg:smf:1343 08:11-08:47",
+      "walk 34m",
+      "2046@prg:smf:564>prg:prt:3 09:15-09:44",
+      "walk 297m",
+    ]);
+    expect(body.timetable.lotsWithoutService).toEqual(["UT4"]);
+    expect(body.timetable.lots.map((l: Json) => l.lot)).toEqual(["UT4", "UT5"]);
+  });
+
+  it("would take the direct 9511 that day if UT4 published its weekday trips", async () => {
+    const body = await ask("2026-12-23", "07:15", (files) => {
+      files["9PBPN"]!["calendar_dates.txt"] = files["9PBPN"]!["calendar_dates.txt"]!.replace("ut4:AU,20261223,2\n", "");
+    });
+    expect(lines(body)[0]).toEqual(["07:30", "08:21", "9511"]);
+    expect(body.timetable.lotsWithoutService).toEqual([]);
+  });
+
+  it("names the places as people do: Casa da Música in Porto, not its union of parishes", async () => {
+    const body = await ask("2026-12-23", "08:00");
+    expect(body.from).toMatchObject({ name: "Espinho", area: "Espinho" });
+    expect(body.from.parish).toBeUndefined();
+    expect(body.to).toMatchObject({
+      name: "Casa da Música",
+      area: "Porto",
+      parish: "Cedofeita, Santo Ildefonso, Sé, Miragaia, São Nicolau e Vitória",
+    });
   });
 });
 

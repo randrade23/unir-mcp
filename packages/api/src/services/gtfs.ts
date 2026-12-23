@@ -69,6 +69,8 @@ export interface Timetable {
   /** Service dates (YYYYMMDD), already limited to the plan's active range. */
   serviceDates: Map<string, Set<number>>;
   serviceLastDate: Map<string, number>;
+  /** Services some trip runs on: a service with dates but no trip carries no bus. */
+  tripServices: Set<string>;
   trips: Map<string, GtfsTrip>;
   /** pole id -> calls there, sorted by time then trip id. */
   callsByStop: Map<string, GtfsCall[]>;
@@ -225,7 +227,9 @@ function assemble(sorted: PlanRef[], serviceDates: Map<string, Set<number>>, tri
 
   const callsByStop = new Map<string, GtfsCall[]>();
   const tripsByLine = new Map<string, GtfsTrip[]>();
+  const tripServices = new Set<string>();
   for (const trip of trips.values()) {
+    tripServices.add(trip.serviceId);
     trip.stopTimes.sort((a, b) => a.sequence - b.sequence);
     trip.stopTimes.forEach((st, index) => {
       let list = callsByStop.get(st.stopId);
@@ -250,6 +254,7 @@ function assemble(sorted: PlanRef[], serviceDates: Map<string, Set<number>>, tri
     plans: [...sorted].sort((a, b) => cmp(a.lot, b.lot)),
     serviceDates,
     serviceLastDate,
+    tripServices,
     trips,
     callsByStop,
     tripsByLine,
@@ -319,6 +324,12 @@ export interface Coverage {
   lots: { lot: string; planId: string; validFrom: string; validUntil: string }[];
   /** Lots of the network with no published timetable for the date: their buses are missing from the answer. */
   lotsWithoutTimetable: string[];
+  /**
+   * Lots whose timetable covers the date but runs no trip on it, so none of their buses is in the answer either. On a
+   * weekday this is more likely a gap in the published timetable than a lot with no buses: UT4 (Espinho, south Gaia)
+   * published no weekday trip for 21-31 Dec 2026, while UT5 switched to its school-holiday timetable.
+   */
+  lotsWithoutService: string[];
 }
 
 /** Which lots have a timetable on `day`; 400 DATE_OUTSIDE_TIMETABLE when none does. */
@@ -331,7 +342,17 @@ export function coverage(t: Timetable, day: number, allLots: string[]): Coverage
     });
   }
   const have = new Set(lots.map((l) => l.lot));
-  return { lots, lotsWithoutTimetable: allLots.filter((l) => !have.has(l)).sort(cmpLineNumber) };
+  const runs = (planId: string) => {
+    for (const [sid, days] of t.serviceDates) if (days.has(day) && sid.startsWith(`[${planId}]`) && t.tripServices.has(sid)) return true;
+    return false;
+  };
+  // A lot with two plans on the date runs if either does.
+  const running = new Set(covering.filter((p) => runs(p.planId)).map((p) => p.lot));
+  return {
+    lots,
+    lotsWithoutTimetable: allLots.filter((l) => !have.has(l)).sort(cmpLineNumber),
+    lotsWithoutService: [...have].filter((l) => !running.has(l)).sort(cmpLineNumber),
+  };
 }
 
 /** "25:10:30" -> 90630; null if malformed. */

@@ -234,7 +234,10 @@ const ROUTES: Record<string, string> = {
   "/53JAZ/network/lines": "lines.json",
 };
 
-/** A HubClient whose fetch serves recorded fixtures and the synthetic plans; unknown paths get the hub's HTML 404. */
+/**
+ * A HubClient whose fetch serves recorded fixtures and the synthetic plans; unknown paths get the hub's HTML 404.
+ * `extra` answers a path with its value, or with what a function returns for the request URL.
+ */
 export function fixtureHub(extra: Record<string, unknown> = {}): { hub: HubClient; calls: string[] } {
   const calls: string[] = [];
   const json = (d: unknown) => Response.json({ data: d, error: null, status_code: "200", generated_at: null, timestamp: 0 });
@@ -248,7 +251,10 @@ export function fixtureHub(extra: Record<string, unknown> = {}): { hub: HubClien
     }
     const path = decodeURIComponent(url.pathname.replace(/^\/hub\/api\/v1/, ""));
     calls.push(path + url.search);
-    if (path in extra) return json(extra[path]);
+    if (path in extra) {
+      const answer = extra[path];
+      return json(typeof answer === "function" ? (answer as (u: URL) => unknown)(url) : answer);
+    }
     if (path === "/53JAZ/plans") return json(PLANS);
     if (path === "/53JAZ/eta") return json(ETAS);
     if (path === "/53JAZ/vehicles/positions") return json(POSITIONS);
@@ -257,4 +263,28 @@ export function fixtureHub(extra: Record<string, unknown> = {}): { hub: HubClien
     return new Response(readFileSync(new URL(`./fixtures/${file}`, import.meta.url)), { headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   return { hub: new HubClient({ fetchImpl }), calls };
+}
+
+/**
+ * Espinho to Casa da Música, recorded 2026-12-22 (see the fixture's _comment): the UT4 (9511) and UT5 (2031, 2046) plan
+ * excerpts, those poles' and lines' hub records next to the base fixtures, and the geocoder's answers by query text.
+ */
+export function espinhoHub(edit: (files: Record<string, Record<string, string>>) => void = () => {}): ReturnType<typeof fixtureHub> {
+  const rec = fixture<{
+    plans: HubPlan[];
+    planFiles: Record<string, Record<string, string>>;
+    stops: unknown[];
+    lines: unknown[];
+    geocode: Record<string, unknown[]>;
+  }>("espinho-casa-da-musica.json");
+  const files = structuredClone(rec.planFiles);
+  edit(files);
+  Object.assign(PLAN_FILES, files);
+  return fixtureHub({
+    "/53JAZ/plans": rec.plans,
+    "/53JAZ/eta": [],
+    "/53JAZ/network/stops": [...data<unknown[]>("stops.json"), ...rec.stops],
+    "/53JAZ/network/lines": [...data<unknown[]>("lines.json"), ...rec.lines],
+    "/motis/geocode": (url: URL) => rec.geocode[url.searchParams.get("text") ?? ""] ?? [],
+  });
 }
