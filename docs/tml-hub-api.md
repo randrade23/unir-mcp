@@ -99,7 +99,6 @@ Alert fields: `_id, agency_id, title, description, cause, effect, active_period_
 | Path | Notes |
 |---|---|
 | ✅ `/organizations` | Lists orgs and their agency IDs. |
-| ✅ `/motis/geocode?text=&numResults=&type=` | OSM geocoder (MOTIS). **Works for Porto**, e.g. "Matosinhos Sul" resolves. Useful to turn a place or address into coordinates. |
 | ⚠️ `/motis/plan?fromPlace=lat,lon&toPlace=lat,lon&time=ISO&arriveBy=&maxItineraries=` | Journey planner. **Lisbon only**: Porto trips return 0 itineraries (verified), so we cannot use it for UNIR. |
 | `/metrics/*`, `/debug/time` | Not useful to us. |
 | `POST /feedback` | Out of scope. |

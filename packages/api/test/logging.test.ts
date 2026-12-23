@@ -82,12 +82,12 @@ describe("logs carry metadata only", () => {
 describe("hub errors name the route, not the query string", () => {
   it("strips the query from message and path", async () => {
     const hub = new HubClient({ fetchImpl: (async () => Response.json({ data: null, error: "boom", status_code: "500" }, { status: 500 })) as unknown as typeof fetch });
-    const err = (await hub.get(`/motis/geocode?text=${COORDS}`).catch((e: unknown) => e)) as HubApiError;
+    const err = (await hub.org(`/eta?at=${COORDS}`).catch((e: unknown) => e)) as HubApiError;
     expect(err).toBeInstanceOf(HubApiError);
-    expect(err.message).toBe("TML hub: boom (/motis/geocode)");
-    expect(err.path).toBe("/motis/geocode");
+    expect(err.message).toBe("TML hub: boom (/53JAZ/eta)");
+    expect(err.path).toBe("/53JAZ/eta");
     const html = new HubClient({ fetchImpl: (async () => new Response("<html>", { status: 502 })) as unknown as typeof fetch });
-    const e2 = (await html.get(`/motis/plan?fromPlace=${COORDS}`).catch((e: unknown) => e)) as HubApiError;
+    const e2 = (await html.org(`/eta?fromPlace=${COORDS}`).catch((e: unknown) => e)) as HubApiError;
     expect(e2.message + e2.path).not.toMatch(/41\.18|fromPlace/);
   });
 });

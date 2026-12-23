@@ -2,7 +2,7 @@
 
 An unofficial MCP server for **UNIR**, the bus network of the Área Metropolitana do Porto. It answers questions like these:
 
-- which stop is this, and which stops are near a place
+- which stop is this, and which stops are near a point
 - which lines go somewhere, and what route a line takes
 - when the next buses leave a stop, with live ETAs and delays
 - where a bus is now
@@ -96,14 +96,14 @@ Stops are identified by id, never by name. Names are only searched by `find_stop
 
 | Tool | What it does |
 |---|---|
-| `find_stops` | Stops by name (accent-insensitive) and/or near `lat,lon` or a place (geocoded, limited to the UNIR area), optionally by municipality. Returns stop ids, locality, municipality and the lines serving each stop. |
-| `find_lines` | Lines by number, name or a place they serve. |
+| `find_stops` | Stops by name (accent-insensitive) and/or near `lat,lon`, a stop id or an exact stop name, optionally by municipality. Returns stop ids, locality, municipality and the lines serving each stop. |
+| `find_lines` | Lines by number, name or a locality or municipality they serve. |
 | `get_line` | A line's directions and the ordered stops for each, with whether it runs on a date and how many trips. |
 | `get_departures` | Next buses at a stop, from every lot serving it: timetable merged with live ETAs (delay, vehicle). Trips ending at the stop are counted as arrivals, not listed. |
 | `get_line_schedule` | A line's timetable for a day, per direction, from the first stop or a given stop. |
 | `get_trip` | One trip stop by stop: scheduled time, live ETA and delay, status (passed / next / upcoming, from the ETAs), and the buses on it. |
 | `get_vehicles` | Live buses of a line, or one bus: position, speed (km/h), fix age, trip, the stop it last reported and its next stop with ETA and delay. |
-| `plan_trip` | A to B on UNIR buses, **with changes** (up to 2 by default, across lots), from stop ids, `lat,lon` or places. Returns the options no other beats on leaving later, arriving earlier and changing less, with walk and bus legs. From now on, the search uses the live times of buses on the road. |
+| `plan_trip` | A to B on UNIR buses, **with changes** (up to 2 by default, across lots), from stop ids, exact stop names or `lat,lon`. Returns the options no other beats on leaving later, arriving earlier and changing less, with walk and bus legs. From now on, the search uses the live times of buses on the road. |
 | `plan_trips` | `plan_trip` from one origin to 1 to 12 destinations (`to` is an array) in one call and one routing pass. Returns `provider` (`"unir"`), the resolved `from`, and `results`: one per destination, in input order, each with `to` (as given), `destination`, `itineraries` (same as `plan_trip`, default 3), `note`, or an `error {code, message}` that fails only that destination. No backups. |
 | `get_alerts` | Current and upcoming service alerts, by line or by stop, mapped to line numbers and stop ids. UNIR publishes none yet. |
 
@@ -113,16 +113,14 @@ Stops are identified by id, never by name. Names are only searched by `find_stop
 
 - **Network**: the trips running on the day before, the day and the day after (so night buses and journeys past midnight work). Trips with the same stop sequence form a route.
 - **Changes**: at the same stop, or by walking to another stop within 400 m (straight line). A change takes at least 2 minutes plus the walk, and never waits more than 90 minutes for the next bus.
-- **Walking**: 1.2 m/s over 1.3 times the straight-line distance. From and to a place, stops within `maxWalk` (default 800 m, straight line) count. When the ends are within that distance, walking all the way is also offered.
+- **Walking**: 1.2 m/s over 1.3 times the straight-line distance. From and to `lat,lon`, stops within `maxWalk` (default 800 m, straight line) count. When the ends are within that distance, walking all the way is also offered.
 - **Options**: searches leaving from `after`, then again just after each departure found, for up to 4 hours. It keeps the options that no other beats on all three of leaving later, arriving earlier and fewer buses. A bus is boarded where one would wait for it: never by walking to an earlier stop of the same bus just to leave sooner.
 - **Backups**: the options hide buses that leave earlier but arrive later. Those are still worth taking if they come first or the option's bus runs late, so `backups` lists, for the gap before each option (`backupFor`), every bus one could board there with its best way on, as long as it beats waiting for the next option. Backups never ride an option's own bus (from the start or by changing onto it), since it would be just as late.
-- **Places**: a geocoded place carries `partialMatch: true` when no answer from the geocoder had every word of the query (connecting words like "de" aside); the place may then be the wrong one.
-- **Place areas**: a place's `area` is the town or parish people name it by. The geocoder's area is the parish, which is often a union of parishes ("Cedofeita, Santo Ildefonso, Sé, Miragaia, São Nicolau e Vitória"); for a union, `area` is the name its members share ("Bougado (São Martinho e Santiago)" gives "Bougado"), else the municipality ("Porto"), and `parish` keeps the union. Ranking still reads the geocoder's parish.
+- **Places**: `near`, `from` and `to` take a stop id, an exact stop name (case, accents, punctuation and connecting words like "de" aside) or `lat,lon`. Poles of one name chained within 250 m are one place; a name used in places far apart is `STOP_AMBIGUOUS`, with up to 20 candidates (stop ids, locality, municipality, lines). Addresses and other place names are not looked up (`PLACE_NOT_FOUND`): resolve them yourself and pass coordinates.
 - **Lots without service**: `timetable.lotsWithoutService` lists lots whose published timetable covers the date but runs no trip on it, so their buses are missing just like those of `lotsWithoutTimetable`. On a weekday this is likely a gap in the published data: UT4's plan for Nov-Dec 2026 drops its only weekday service from 21 to 31 Dec, so 9511 (Espinho - Casa da Música) and every other UT4 bus is absent on those days, while UT5 switches to a school-holiday service.
-- **Accents**: the hub's geocoder returns names indexed from GTFS without accents ("Porto Campanha"). A place name gets its accents back word by word from data within 300 m of the hit: the hit's own area names ("Campanhã"), other geocoder answers and UNIR stops. No word list is kept, and a word is left as is when those sources disagree.
 - **Live data**: when the search starts now or later (up to 10 minutes earlier counts as now; it then starts at now), buses on the road run at their live ETAs in the search itself. A late bus the timetable says has gone can still be caught, and a change a delay breaks is replaced by one that works. Stops a bus has passed can't be boarded. Buses not yet on the road keep the timetable: no delay is guessed for them. Bus legs show both the scheduled and the estimated times; itinerary times are the estimates.
 - **Many destinations**: `plan_trips` resolves the origin once and scans each search round once for all destinations still looking (destinations that leave at the same start time share a pass). Each destination's itineraries equal what `plan_trip` gives for it alone, minus backups. The result shape names its `provider` and carries no UNIR-specific fields beyond the itineraries' `lot`, so another operator's MCP server (e.g. Metro do Porto) can return the same shape and a client can merge them.
-- **Concurrency**: RAPTOR is synchronous CPU (about 60 to 80 ms per `plan_trip`) on one event loop, so parallel `plan_trip` calls queue behind each other however they arrive; one `plan_trips` call does the shared work once. The hub's geocoder also answers identical queries one at a time, so geocoder answers are kept for 10 minutes per query and shared by concurrent callers.
+- **Concurrency**: RAPTOR is synchronous CPU (about 60 to 80 ms per `plan_trip`) on one event loop, so parallel `plan_trip` calls queue behind each other however they arrive; one `plan_trips` call does the shared work once.
 - Only UNIR buses: no Metro, STCP or CP. An agent can combine this with the CP tools itself.
 
 ## Data sources
@@ -136,7 +134,7 @@ Stops are identified by id, never by name. Names are only searched by `find_stop
 ## REST API
 
 ```
-GET /stops?query=&municipality=&near=lat,lon|place&radius=&limit=
+GET /stops?query=&municipality=&near=lat,lon|stop&radius=&limit=
 GET /stops/:stop                 (prg id or hub id)
 GET /lines?query=&municipality=&limit=
 GET /lines/:line?date=

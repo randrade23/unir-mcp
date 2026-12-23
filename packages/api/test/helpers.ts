@@ -267,7 +267,7 @@ export function fixtureHub(extra: Record<string, unknown> = {}): { hub: HubClien
 
 /**
  * Espinho to Casa da Música, recorded 2026-12-22 (see the fixture's _comment): the UT4 (9511) and UT5 (2031, 2046) plan
- * excerpts, those poles' and lines' hub records next to the base fixtures, and the geocoder's answers by query text.
+ * excerpts, those poles' and lines' hub records next to the base fixtures.
  */
 export function espinhoHub(edit: (files: Record<string, Record<string, string>>) => void = () => {}): ReturnType<typeof fixtureHub> {
   const rec = fixture<{
@@ -275,7 +275,6 @@ export function espinhoHub(edit: (files: Record<string, Record<string, string>>)
     planFiles: Record<string, Record<string, string>>;
     stops: unknown[];
     lines: unknown[];
-    geocode: Record<string, unknown[]>;
   }>("espinho-casa-da-musica.json");
   const files = structuredClone(rec.planFiles);
   edit(files);
@@ -285,6 +284,5 @@ export function espinhoHub(edit: (files: Record<string, Record<string, string>>)
     "/53JAZ/eta": [],
     "/53JAZ/network/stops": [...data<unknown[]>("stops.json"), ...rec.stops],
     "/53JAZ/network/lines": [...data<unknown[]>("lines.json"), ...rec.lines],
-    "/motis/geocode": (url: URL) => rec.geocode[url.searchParams.get("text") ?? ""] ?? [],
   });
 }
