@@ -107,6 +107,8 @@ Stops are identified by id, never by name. Names are only searched by `find_stop
 | `plan_trips` | `plan_trip` from one origin to 1 to 12 destinations (`to` is an array) in one call and one routing pass. Returns `provider` (`"unir"`), the resolved `from`, and `results`: one per destination, in input order, each with `to` (as given), `destination`, `itineraries` (same as `plan_trip`, default 3), `note`, or an `error {code, message}` that fails only that destination. No backups. |
 | `get_alerts` | Current and upcoming service alerts, by line or by stop, mapped to line numbers and stop ids. UNIR publishes none yet. |
 
+The MCP server's `find_stops` and `get_departures` answers are compact: no hub-internal ids, line colours or per-row null and false values. The REST API answers in full.
+
 ## Trip planning
 
 `plan_trip` runs RAPTOR (round-based public transit routing) over the lots' timetables, so it can change buses any number of times up to `maxTransfers`. It is deterministic: every tie is broken by id.
