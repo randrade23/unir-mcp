@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { type ApiClient, ApiError } from "./api-client.js";
+import { compactDepartures, compactStops } from "./compact.js";
 
 const DATE_DESC = 'Service date: "YYYY-MM-DD", "today" or "tomorrow" (Portugal time). Defaults to today.';
 const LINE_DESC = 'Line number, e.g. "5001" (unique across UNIR lots), or the hub line id, e.g. "[KJTOU]5001".';
@@ -96,7 +97,7 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    (a) => run(() => api.get("/stops", { query: a.query, municipality: a.municipality, near: a.near, radius: a.radius, limit: a.limit })),
+    (a) => run(async () => compactStops(await api.get("/stops", { query: a.query, municipality: a.municipality, near: a.near, radius: a.radius, limit: a.limit }))),
   );
 
   register(
@@ -138,8 +139,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
       title: "Next buses at a UNIR stop",
       description:
         "Departures from one stop (all UNIR lots serving it), in time order: line, headsign, scheduled time and, for buses already on the " +
-        "road, the live ETA, delay in minutes and vehicle. realtime=false rows are timetable only (the bus has no live data yet). Buses that " +
-        "end their trip at this stop are not departures (counted in arrivalsOnly). timetable.lotsWithoutTimetable lists lots whose buses " +
+        "road, the live ETA, delay in minutes and vehicle. Rows without realtime are timetable only (the bus has no live data yet). Buses that " +
+        "end their trip at this stop are not departures. timetable.lotsWithoutTimetable lists lots whose buses " +
         "are missing because they publish no timetable for the date, and timetable.lotsWithoutService lots whose timetable runs no trip " +
         "on it (on a weekday, likely a gap in the published timetable: say so). Future dates give the timetable.",
       inputSchema: {
@@ -151,7 +152,10 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    (a) => run(() => api.get(`/stops/${encodeURIComponent(a.stop)}/departures`, { date: a.date, after: a.after, line: a.line, limit: a.limit })),
+    (a) =>
+      run(async () =>
+        compactDepartures(await api.get(`/stops/${encodeURIComponent(a.stop)}/departures`, { date: a.date, after: a.after, line: a.line, limit: a.limit })),
+      ),
   );
 
   register(
