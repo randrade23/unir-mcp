@@ -41,7 +41,7 @@ export class HubClient {
 
   /** GET an organization-scoped path, e.g. `org("/network/lines")`. Path segments must already be encoded. */
   org<T>(path: string): Promise<T> {
-    return this.get<T>(`/${encodeURIComponent(this.organizationId)}${path}`);
+    return this.getJson<T>(`/${encodeURIComponent(this.organizationId)}${path}`);
   }
 
   /** GET an absolute URL the hub handed out (e.g. a pre-signed GTFS download). */
@@ -51,10 +51,9 @@ export class HubClient {
     return new Uint8Array(await res.arrayBuffer());
   }
 
-  /** GET a global path (not organization-scoped), e.g. `/motis/geocode?…`. */
-  async get<T>(path: string): Promise<T> {
+  private async getJson<T>(path: string): Promise<T> {
     const url = this.baseUrl + path;
-    // Errors name the route only: the query string can carry a user's coordinates or place name.
+    // Errors name the route only, never a query string.
     const route = path.split("?")[0]!;
     const res = await this.fetchImpl(url, {
       headers: { Accept: "application/json", "User-Agent": USER_AGENT },

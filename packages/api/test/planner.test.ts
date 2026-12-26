@@ -83,13 +83,26 @@ describe("GET /plan", () => {
     expect(first.leaveTime < "08:00").toBe(true);
   });
 
-  it("passes on that a geocoded place matched only part of its name", async () => {
-    // Only "Cruz" is in the answer: "Largo" is not, so the place may be the wrong one.
-    const geocode = [{ name: "Cruz", lat: 41.2534, lon: -8.7068, areas: [{ name: "Perafita", adminLevel: 8, default: true }] }];
-    const { body } = await plan("from=Largo%20da%20Cruz&to=prg:mai:518&after=07:55", { "/motis/geocode": geocode });
-    expect(body.from).toMatchObject({ type: "place", name: "Cruz", source: "geocoder", partialMatch: true });
-    const exact = await plan("from=Cruz&to=prg:mai:518&after=07:55", { "/motis/geocode": geocode });
-    expect(exact.body.from.partialMatch).toBeUndefined();
+  it("takes exact stop names as their ids", async () => {
+    const byId = await plan("from=prg:mat:111&to=prg:mai:518&after=07:55");
+    const index = buildNetworkIndex(data("agencies.json"), data("stops.json"), data("lines.json"));
+    const names = ["prg:mat:111", "prg:mai:518"].map((id) => index.stopById.get(id)!.name);
+    const byName = await plan(`from=${encodeURIComponent(names[0]!)}&to=${encodeURIComponent(names[1]!.toLowerCase())}&after=07:55`);
+    expect(byName.status).toBe(200);
+    expect(byName.body.from).toMatchObject({ type: "stop", name: names[0] });
+    expect(byName.body.to).toMatchObject({ type: "stop", name: names[1] });
+    expect(byName.body.itineraries).toEqual(byId.body.itineraries);
+  });
+
+  it("lists the candidates for an ambiguous end, and refuses other text", async () => {
+    const ambiguous = await plan("from=Igreja&to=prg:mai:518");
+    expect(ambiguous.status).toBe(409);
+    expect(ambiguous.body.error.code).toBe("STOP_AMBIGUOUS");
+    expect(ambiguous.body.error.details.candidates.length).toBeGreaterThan(1);
+    const unknown = await plan("from=prg:mat:111&to=Largo%20Secreto");
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.error.code).toBe("PLACE_NOT_FOUND");
+    expect(JSON.stringify(unknown.body)).not.toContain("Secreto");
   });
 
   describe("backups", () => {
@@ -198,7 +211,7 @@ describe("GET /plan, Espinho to Casa da Música (recorded 2026-12-22)", () => {
   // at all on those days, while UT5 switches to its school-holiday service (FE-U), which is how 2046 runs on the 23rd.
   const ask = async (date: string, after: string, edit?: Parameters<typeof espinhoHub>[0]) => {
     const { hub } = espinhoHub(edit);
-    const res = await createApp({ hub, now: () => NOW }).request(`/plan?from=Espinho&to=${encodeURIComponent("Casa da Música")}&date=${date}&after=${after}`);
+    const res = await createApp({ hub, now: () => NOW }).request(`/plan?from=41.00651,-8.644346&to=41.1590978,-8.6313246&date=${date}&after=${after}`);
     expect(res.status).toBe(200);
     return (await res.json()) as Json;
   };
@@ -231,17 +244,6 @@ describe("GET /plan, Espinho to Casa da Música (recorded 2026-12-22)", () => {
     });
     expect(lines(body)[0]).toEqual(["07:30", "08:21", "9511"]);
     expect(body.timetable.lotsWithoutService).toEqual([]);
-  });
-
-  it("names the places as people do: Casa da Música in Porto, not its union of parishes", async () => {
-    const body = await ask("2026-12-23", "08:00");
-    expect(body.from).toMatchObject({ name: "Espinho", area: "Espinho" });
-    expect(body.from.parish).toBeUndefined();
-    expect(body.to).toMatchObject({
-      name: "Casa da Música",
-      area: "Porto",
-      parish: "Cedofeita, Santo Ildefonso, Sé, Miragaia, São Nicolau e Vitória",
-    });
   });
 });
 
@@ -287,7 +289,7 @@ describe("GET /plan-many", () => {
   });
 
   it("reports a destination that fails without failing the others", async () => {
-    const { status, body } = await planMany(`from=prg:mat:111&to=prg:mai:518&to=prg:mat:111&to=Nowhere%20Land&to=prg:zzz:999&after=07:30`, { "/motis/geocode": [] });
+    const { status, body } = await planMany(`from=prg:mat:111&to=prg:mai:518&to=prg:mat:111&to=Nowhere%20Land&to=prg:zzz:999&after=07:30`);
     expect(status).toBe(200);
     expect(body.results.map((r: Json) => [r.to, r.itineraries.length > 0, r.error?.code])).toEqual([
       ["prg:mai:518", true, undefined],
@@ -316,11 +318,10 @@ describe("GET /plan-many", () => {
     expect(ok.body.results).toHaveLength(12);
   });
 
-  it("geocodes the origin once, and each distinct destination once", async () => {
-    const geocode = [{ name: "Cruz", lat: 41.2534, lon: -8.7068, areas: [{ name: "Perafita", adminLevel: 8, default: true }] }];
-    const { body, calls } = await planMany(`from=Cruz&to=prg:mai:518&to=Cruz&to=Cruz&after=07:55`, { "/motis/geocode": geocode });
-    expect(body.results).toHaveLength(3);
-    expect(calls.filter((c) => c.startsWith("/motis/geocode"))).toHaveLength(1);
+  it("asks the hub for nothing but its bus data, whatever is typed", async () => {
+    const { calls } = await planMany(`from=Cruz&to=prg:mai:518&to=Largo%20Secreto&to=41.2534,-8.7068&after=07:55`);
+    const busData = ["/53JAZ/agencies", "/53JAZ/network/stops", "/53JAZ/network/lines", "/53JAZ/plans", "/53JAZ/eta"];
+    expect(calls.filter((c) => !busData.includes(c))).toEqual([]);
   });
 });
 

@@ -5,8 +5,9 @@ import { cmp } from "../lib/text.js";
 import { addDays, epochToLisbonIso, epochToLisbonTime, lisbonNow, lisbonToEpoch } from "../lib/time.js";
 import { dateToInt, type TimetableInfo } from "./departures.js";
 import { coverage, type GtfsStore, type GtfsTrip, runsOn, type Timetable } from "./gtfs.js";
-import { LEGACY_STOP_RE, type NetworkIndex, resolveStopId, type Stop } from "./network-index.js";
-import type { NetworkService, Place } from "./network.js";
+import type { NetworkIndex, Stop } from "./network-index.js";
+import type { NetworkService } from "./network.js";
+import { middle, resolvePlace } from "./places.js";
 import type { EtaSnapshot, EtaStore } from "./realtime.js";
 
 /**
@@ -486,16 +487,13 @@ function reconstruct(net: RoutingNetwork, lab: (Label | null)[][], k: number, s:
 export interface PlaceRef {
   type: "stop" | "place";
   stopId?: string;
+  /** Set instead of stopId when a name is shared by several poles there: the journey may use any of them. */
+  stopIds?: string[];
   name: string;
   municipality?: string | null;
-  /** For a place: the town or parish to name it by ("Porto"), not necessarily a municipality. */
-  area?: string | null;
-  /** For a place: the union of parishes it is in, when `area` names something else. */
-  parish?: string;
   latitude: number | null;
   longitude: number | null;
-  source?: Place["source"];
-  partialMatch?: true;
+  source?: "coordinates";
 }
 
 export interface StopRefLite {
@@ -543,7 +541,6 @@ export interface Itinerary {
 export interface TripPlan {
   from: PlaceRef;
   to: PlaceRef;
-  otherPlaces?: { from?: Place[]; to?: Place[] };
   date: string;
   after: string;
   timetable: TimetableInfo;
@@ -580,8 +577,6 @@ export interface DestinationResult {
   to: string;
   /** Where it was resolved to; absent when it could not be. */
   destination?: PlaceRef;
-  /** Other geocoder answers for a place name. */
-  otherPlaces?: Place[];
   itineraries: Itinerary[];
   note?: string;
   /** This destination failed; the others are unaffected. */
@@ -593,7 +588,6 @@ export interface TripPlans {
   /** Which operator's network these journeys are on. */
   provider: string;
   from: PlaceRef;
-  otherPlaces?: Place[];
   date: string;
   after: string;
   timetable: TimetableInfo;
@@ -675,7 +669,7 @@ export class PlannerService {
     const { o, now, index, cover, base } = await this.setup(req);
 
     const [from, to] = await Promise.all([this.endpoint(req.from, index, base, o), this.endpoint(req.to, index, base, o)]);
-    if (from.ref.stopId && from.ref.stopId === to.ref.stopId) throw badRequest("SAME_ORIGIN_AND_DESTINATION", "Origin and destination are the same stop.");
+    if (sameStop(from, to)) throw badRequest("SAME_ORIGIN_AND_DESTINATION", "Origin and destination are the same stop.");
 
     const { net, t0, liveTrips, applied } = await this.liveNetwork({ base, index, now }, req);
 
@@ -706,14 +700,9 @@ export class PlannerService {
       ...this.format(j, net, index, from.ref, to.ref),
       backupFor,
     }));
-    const otherPlaces =
-      from.others.length || to.others.length
-        ? { ...(from.others.length ? { from: from.others } : {}), ...(to.others.length ? { to: to.others } : {}) }
-        : undefined;
     return {
       from: from.ref,
       to: to.ref,
-      ...(otherPlaces ? { otherPlaces } : {}),
       date: req.date,
       after: epochToLisbonIso(t0 * 1000),
       timetable: cover,
@@ -748,7 +737,7 @@ export class PlannerService {
     tos.forEach((r, i) => {
       const input = req.to[i]!;
       if ("error" in r) return void (results[i] = { to: input, itineraries: [], error: errorOf(r.error) });
-      if (from.ref.stopId && from.ref.stopId === r.value.ref.stopId) {
+      if (sameStop(from, r.value)) {
         return void (results[i] = { to: input, destination: r.value.ref, itineraries: [], error: { code: "SAME_ORIGIN_AND_DESTINATION", message: "Origin and destination are the same stop." } });
       }
       dests.set(i, { input, to: r.value, raw: [], start: t0, done: false });
@@ -783,7 +772,6 @@ export class PlannerService {
       results[i] = {
         to: d.input,
         destination: d.to.ref,
-        ...(d.to.others.length ? { otherPlaces: d.to.others } : {}),
         itineraries,
         ...(itineraries.length === 0 ? { note: noJourneyNote(o) } : {}),
       };
@@ -791,7 +779,6 @@ export class PlannerService {
     return {
       provider: PROVIDER,
       from: from.ref,
-      ...(from.others.length ? { otherPlaces: from.others } : {}),
       date: req.date,
       after: epochToLisbonIso(t0 * 1000),
       timetable: cover,
@@ -801,45 +788,40 @@ export class PlannerService {
     };
   }
 
-  /** A stop id (plus the stops within transfer radius of it), or a place / "lat,lon" (plus the stops within maxWalkM). */
+  /**
+   * A stop id or name (plus the stops within transfer radius of its poles), or "lat,lon" (plus the stops within
+   * maxWalkM).
+   */
   private async endpoint(
     input: string,
     index: NetworkIndex,
     net: RoutingNetwork,
     o: PlannerOptions,
-  ): Promise<{ ref: PlaceRef; stops: Endpoint; others: Place[] }> {
+  ): Promise<{ ref: PlaceRef; stops: Endpoint }> {
     const raw = input.trim();
     const stops: Endpoint = new Map();
-    if (LEGACY_STOP_RE.test(raw.toLowerCase()) || /^\d+$/.test(raw)) {
-      const stop = resolveStopId(index, raw);
+    const found = resolvePlace(raw, index);
+    if ("point" in found) {
+      const ref: PlaceRef = { type: "place", name: raw, ...found.point, source: "coordinates" };
+      for (const [s, d] of nearby(index, net, found.point.latitude, found.point.longitude, o.maxWalkM)) stops.set(s, [walkSeconds(d, o), walkMetres(d, o)]);
+      if (stops.size === 0) throw notFound("NO_STOPS_NEARBY", `No UNIR stop with service on this day within ${o.maxWalkM} m of ${raw}.`, { place: ref });
+      return { ref, stops };
+    }
+    // One is at any pole of the name; from there one can walk to the others nearby.
+    const add = (s: number, seconds: number, metres: number) => {
+      if (seconds < (stops.get(s)?.[0] ?? Infinity)) stops.set(s, [seconds, metres]);
+    };
+    for (const stop of found.stops) {
       const si = net.stopIndex.get(stop.id);
       if (si !== undefined) {
-        stops.set(si, [0, 0]);
-        for (const [q, ws, wm] of net.footpaths[si]!) stops.set(q, [ws, wm]);
+        add(si, 0, 0);
+        for (const [q, ws, wm] of net.footpaths[si]!) add(q, ws, wm);
       } else {
         // No bus calls at this pole on the day; nearby stops may still be served.
-        for (const [s, d] of nearby(index, net, stop.latitude, stop.longitude, o.transferRadiusM)) stops.set(s, [walkSeconds(d, o), walkMetres(d, o)]);
+        for (const [s, d] of nearby(index, net, stop.latitude, stop.longitude, o.transferRadiusM)) add(s, walkSeconds(d, o), walkMetres(d, o));
       }
-      return { ref: stopRef(stop), stops, others: [] };
     }
-    const located = await this.network.locate(raw, index);
-    const p = located.place;
-    for (const [s, d] of nearby(index, net, p.latitude, p.longitude, o.maxWalkM)) stops.set(s, [walkSeconds(d, o), walkMetres(d, o)]);
-    if (stops.size === 0) throw notFound("NO_STOPS_NEARBY", `No UNIR stop with service on this day within ${o.maxWalkM} m of ${p.name}.`, { place: p });
-    return {
-      ref: {
-        type: "place",
-        name: p.name,
-        latitude: p.latitude,
-        longitude: p.longitude,
-        source: p.source,
-        area: p.area,
-        ...(p.parish ? { parish: p.parish } : {}),
-        ...(p.partialMatch ? { partialMatch: p.partialMatch } : {}),
-      },
-      stops,
-      others: located.others,
-    };
+    return { ref: stopRef(found.stops), stops };
   }
 
   private format(
@@ -927,8 +909,17 @@ function errorOf(e: unknown): { code: string; message: string; details?: unknown
   throw e;
 }
 
-function stopRef(s: Stop): PlaceRef {
-  return { type: "stop", stopId: s.id, name: s.name, municipality: s.municipality, latitude: s.latitude, longitude: s.longitude };
+function stopRef(poles: Stop[]): PlaceRef {
+  const [first] = poles as [Stop, ...Stop[]];
+  const ids = poles.length === 1 ? { stopId: first.id } : { stopIds: poles.map((s) => s.id) };
+  return { type: "stop", ...ids, name: first.name, municipality: first.municipality, ...middle(poles) };
+}
+
+/** Both ends are stops and one's poles are all among the other's. */
+function sameStop(a: { ref: PlaceRef }, b: { ref: PlaceRef }): boolean {
+  if (a.ref.type !== "stop" || b.ref.type !== "stop") return false;
+  const [x, y] = [a, b].map((e) => e.ref.stopIds ?? [e.ref.stopId!]) as [string[], string[]];
+  return x.every((id) => y.includes(id)) || y.every((id) => x.includes(id));
 }
 
 /** Stops served on the day within radius (straight line) of a point, as [stop index, metres]. */

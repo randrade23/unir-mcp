@@ -10,7 +10,7 @@ export function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: 
 
 const COORD_RE = /^\s*(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;
 
-/** Parses "lat,lon". Returns null for anything else (it may be a place name). */
+/** Parses "lat,lon". Returns null for anything else (it may be a stop name). */
 export function parseLatLon(s: string): { lat: number; lon: number } | null {
   const m = COORD_RE.exec(s);
   if (!m) return null;

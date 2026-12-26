@@ -147,16 +147,6 @@ export interface HubVehiclePosition {
   received_at: number;
 }
 
-export interface HubGeocodeResult {
-  id?: string;
-  name: string;
-  lat: number;
-  lon: number;
-  type?: string;
-  category?: string;
-  areas?: { name: string; adminLevel: number; default?: boolean }[];
-}
-
 /** `/{org}/alerts`. Shape taken from Carris Metropolitana's feed: UNIR publishes none yet. */
 export interface HubAlert {
   _id: string;

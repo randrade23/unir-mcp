@@ -59,8 +59,9 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
       instructions:
         "Tools for UNIR, the bus network of the Porto metropolitan area (Área Metropolitana do Porto), from the public TML Mobilidade hub. " +
         "Stops are identified by id, never by name: a stop id is the physical pole code (\"prg:mai:552\"); one pole can be served by " +
-        "several UNIR lots (UT1–UT5) and its id covers all of them. Use find_stops to get ids from names or places (many names repeat, e.g. " +
-        "\"Igreja\"), then pass ids to the other tools. Lines are identified by number (\"5001\"). Times are Portugal local time.",
+        "several UNIR lots (UT1–UT5) and its id covers all of them. Use find_stops to get ids from stop names (many names repeat, e.g. " +
+        "\"Igreja\"), then pass ids to the other tools. near, from and to take a stop id, an exact stop name or \"lat,lon\", " +
+        "never an address or other place name. Lines are identified by number (\"5001\"). Times are Portugal local time.",
     },
   );
 
@@ -75,17 +76,21 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
     {
       title: "Find UNIR stops",
       description:
-        "Finds stops by name and/or near a location, and returns their ids for the other tools. Each result is a physical stop with its id " +
+        "Finds stops by name and/or near a point or a named stop, and returns their ids for the other tools. Each result is a physical stop with its id " +
         "(\"prg:xxx:n\"), name, locality, parish, municipality, coordinates, the lines serving it and the directions (line + headsign) " +
         "departing from it. Many names repeat across the network, and stops on opposite sides of a road share name and lines: use " +
-        "locality/municipality and the directions to pick the right one. With near, results are within radius and sorted by distance; when near is a place " +
-        "name it is geocoded, and the response shows the place used (place) and other matches (otherPlaces); pass \"lat,lon\" to be exact. " +
-        "place.partialMatch: true means no geocoded answer had every word of near: check the place's name and area before trusting it. " +
-        "A place's area is its town or parish as people name it (\"Porto\", not a union of parishes); parish, when present, is that union.",
+        "locality/municipality and the directions to pick the right one. With near, results are within radius and sorted by distance, the named " +
+        "stops first, and place shows the point used.",
       inputSchema: {
         query: z.string().optional().describe('Stop name or part of it, accents/case ignored (e.g. "Maia Igreja"). A stop id also works.'),
         municipality: z.string().optional().describe('Only stops in this municipality, e.g. "Matosinhos".'),
-        near: z.string().optional().describe('"lat,lon" (e.g. "41.1797,-8.6731") or a place/address in the UNIR area (e.g. "Hospital Pedro Hispano").'),
+        near: z
+          .string()
+          .optional()
+          .describe(
+            '"lat,lon" (e.g. "41.1797,-8.6731"), a stop id or an exact stop name. No addresses or other place names. ' +
+              "near is not a place search: a name used by stops far apart is STOP_AMBIGUOUS, with candidates.",
+          ),
         radius: z.number().int().min(50).max(5000).optional().describe("Search radius in metres when near is given (default 500)."),
         limit: z.number().int().min(1).max(50).optional().describe("Max results (default 10)."),
       },
@@ -99,7 +104,7 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
     {
       title: "Find UNIR lines",
       description:
-        "Searches lines by number (\"5001\", or a prefix like \"50\"), by name (\"Sete Bicas\") or by a place they serve (\"Póvoa de Varzim\"). " +
+        "Searches lines by number (\"5001\", or a prefix like \"50\"), by name (\"Sete Bicas\") or by a locality or municipality they serve (\"Póvoa de Varzim\"). " +
         "Returns number, full name, lot (UT1–UT5), colours, and the municipalities and localities served.",
       inputSchema: {
         query: z.string().optional().describe("Line number, part of its name, or a locality/municipality it serves."),
@@ -203,8 +208,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
   );
 
   const ENDPOINT_DESC =
-    'A stop id from find_stops ("prg:mai:552"; nearby stops within a short walk count too), "lat,lon", or a place/address in the UNIR area ' +
-    '(geocoded; the response shows the place used and otherPlaces, and partialMatch: true when no answer had every word: check it).';
+    'A stop id from find_stops ("prg:mai:552"), an exact stop name or "lat,lon" (nearby stops within a short walk count too). No ' +
+    "addresses or other place names. A name used by stops far apart is STOP_AMBIGUOUS, with the candidates and their ids.";
 
   register(
     "plan_trip",
@@ -223,15 +228,14 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
         "Changes allow at least 2 minutes; walking is 1.2 m/s on 1.3x the straight line. Only UNIR buses: " +
         "for trains use the CP tools, and Metro do Porto / STCP are not covered. timetable.lotsWithoutTimetable lists lots with no " +
         "timetable for the date and timetable.lotsWithoutService lots whose timetable runs no trip on it: their buses are left out (on a " +
-        "weekday, likely a gap in the published timetable: say so, as a direct bus of that lot may be missing). from/to.area names a " +
-        "place's town or parish; parish, when present, the union of parishes it is officially in.",
+        "weekday, likely a gap in the published timetable: say so, as a direct bus of that lot may be missing).",
       inputSchema: {
         from: z.string().describe("Origin. " + ENDPOINT_DESC),
         to: z.string().describe("Destination. " + ENDPOINT_DESC),
         date: z.string().optional().describe(DATE_DESC),
         after: z.string().optional().describe('Leave from this time on, "HH:mm". Defaults to now when the date is today, else 00:00.'),
         maxTransfers: z.number().int().min(0).max(3).optional().describe("Most changes of bus (default 2; 0 = direct only)."),
-        maxWalk: z.number().int().min(0).max(2000).optional().describe("Most metres (straight line) to walk to the first and from the last stop when from/to is a place (default 800)."),
+        maxWalk: z.number().int().min(0).max(2000).optional().describe("Most metres (straight line) to walk to the first and from the last stop when from/to is \"lat,lon\" (default 800)."),
         limit: z.number().int().min(1).max(10).optional().describe("Max itineraries (default 5)."),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -248,19 +252,19 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
       title: "Plan UNIR bus journeys from one origin to several destinations",
       description:
         "Like plan_trip, from one origin to up to 12 destinations in one call and one routing pass (the origin is resolved once; " +
-        "calling plan_trip once per destination is slower). Use it to compare candidate destinations, e.g. the bus leg from a place to " +
+        "calling plan_trip once per destination is slower). Use it to compare candidate destinations, e.g. the bus leg from a point to " +
         "several stations. Returns provider (\"unir\"), the resolved from, and results: one entry per destination, in the order given, " +
-        "each with to (as given), destination (where it resolved), otherPlaces, itineraries (the same itineraries as plan_trip, default 3 each) " +
+        "each with to (as given), destination (where it resolved), itineraries (the same itineraries as plan_trip, default 3 each) " +
         "and note when none was found. A destination that cannot be resolved (unknown place, no stop nearby, same stop as the origin) has " +
         "error {code, message} and empty itineraries; the others are unaffected. No backups: use plan_trip for those. Same rules as plan_trip: " +
         "UNIR buses only, live times from now on, timetable.lotsWithoutTimetable / lotsWithoutService.",
       inputSchema: {
         from: z.string().describe("Origin. " + ENDPOINT_DESC),
-        to: z.array(z.string()).min(1).max(12).describe("Destinations, 1 to 12, each as in plan_trip's to (stop id, \"lat,lon\" or place). Results come back in this order."),
+        to: z.array(z.string()).min(1).max(12).describe("Destinations, 1 to 12, each as in plan_trip's to (stop id, stop name or \"lat,lon\"). Results come back in this order."),
         date: z.string().optional().describe(DATE_DESC),
         after: z.string().optional().describe('Leave from this time on, "HH:mm". Defaults to now when the date is today, else 00:00.'),
         maxTransfers: z.number().int().min(0).max(3).optional().describe("Most changes of bus (default 2; 0 = direct only)."),
-        maxWalk: z.number().int().min(0).max(2000).optional().describe("Most metres (straight line) to walk to the first and from the last stop when from/to is a place (default 800)."),
+        maxWalk: z.number().int().min(0).max(2000).optional().describe("Most metres (straight line) to walk to the first and from the last stop when from/to is \"lat,lon\" (default 800)."),
         limit: z.number().int().min(1).max(10).optional().describe("Max itineraries per destination (default 3)."),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },

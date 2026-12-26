@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import { haversineMeters, parseLatLon } from "../src/lib/geo.js";
-import { type Place, placeFit } from "../src/services/network.js";
 import { normalize } from "../src/lib/text.js";
+import { haversineMeters, parseLatLon } from "../src/lib/geo.js";
 import { serviceTimeToEpoch } from "../src/lib/time.js";
-import { data, espinhoHub, fixtureHub, NOW, PLANNER_PLANS } from "./helpers.js";
+import { data, fixtureHub, NOW, PLANNER_PLANS } from "./helpers.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -63,191 +62,78 @@ describe("GET /stops", () => {
     expect(d).toEqual([...d].sort((x: number, y: number) => x - y));
   });
 
-  it("geocodes a place within the UNIR area and reports the alternatives", async () => {
-    const geocode = [
-      { name: "Igreja Matriz", lat: 38.69, lon: -9.42, areas: [{ name: "Cascais", adminLevel: 8, default: true }] }, // outside: dropped
-      { name: "Maia (Igreja)", lat: 41.2295, lon: -8.6208, areas: [{ name: "Cidade da Maia", adminLevel: 8, default: true }] },
-      { name: "Igreja de Perafita", lat: 41.232, lon: -8.696 },
-    ];
-    const { app, calls } = makeApp({ "/motis/geocode": geocode });
-    const { body } = await get(app, "/stops?near=Igreja%20da%20Maia&radius=200");
-    expect(body.place).toMatchObject({ name: "Maia (Igreja)", area: "Cidade da Maia", source: "geocoder" });
-    expect(body.place.partialMatch).toBeUndefined();
-    expect(body.otherPlaces.map((p: Json) => p.name)).toEqual(["Igreja de Perafita"]);
-    expect(body.stops[0].id).toBe("prg:mai:552");
-    expect(calls.some((c) => c.startsWith("/motis/geocode?text=Igreja+da+Maia"))).toBe(true);
+  const near = async (text: string, extra: Record<string, unknown> = {}) => {
+    const { app, calls } = makeApp(extra);
+    const res = await get(app, `/stops?near=${encodeURIComponent(text)}&radius=200`);
+    return { ...res, calls };
+  };
+  /** The base network's three lists: all a stop search may ask the hub for. */
+  const NETWORK_PATHS = ["/53JAZ/agencies", "/53JAZ/network/lines", "/53JAZ/network/stops"];
+  const hubOnly = (calls: string[]) => expect(calls.filter((c) => !NETWORK_PATHS.includes(c) && c !== "/53JAZ/plans")).toEqual([]);
+
+  it("near an exact stop name is that stop, whatever its accents, case and connecting words", async () => {
+    for (const text of ["Maia (Igreja)", "maia da igreja"]) {
+      const { body, calls } = await near(text);
+      expect(body.place).toMatchObject({ name: "Maia (Igreja)", source: "stop", stopIds: ["prg:mai:552"] });
+      expect(body.stops[0]).toMatchObject({ id: "prg:mai:552", distanceM: 0 });
+      hubOnly(calls);
+    }
   });
 
-  it("asks the hub geocoder once per place and 10 minutes, even when asked at once", async () => {
-    const geocode = [{ name: "Maia (Igreja)", lat: 41.2295, lon: -8.6208, areas: [{ name: "Cidade da Maia", adminLevel: 8, default: true }] }];
-    const { hub, calls } = fixtureHub({ "/motis/geocode": geocode });
-    let clock = NOW;
-    const app = createApp({ hub, now: () => clock });
-    const asks = () => calls.filter((c) => c.startsWith("/motis/geocode")).length;
-    await Promise.all(Array.from({ length: 8 }, () => get(app, "/stops?near=Igreja%20da%20Maia")));
-    expect(asks()).toBe(1);
-    await get(app, "/stops?near=Igreja%20da%20Maia&radius=100");
-    expect(asks()).toBe(1);
-    await get(app, "/stops?near=Outra%20Igreja");
-    expect(asks()).toBe(2);
-    clock += 11 * 60_000;
-    await get(app, "/stops?near=Igreja%20da%20Maia");
-    expect(asks()).toBe(3);
+  it("near a stop id, pole or hub, is that pole", async () => {
+    for (const id of ["prg:mai:552", "146334"]) {
+      expect((await near(id)).body.place).toMatchObject({ source: "stop", stopIds: ["prg:mai:552"] });
+    }
+    expect((await near("prg:zzz:999")).body.error.code).toBe("STOP_NOT_FOUND");
   });
 
-  it("does not keep a failed geocoder answer", async () => {
-    let fail = true;
-    const { hub } = fixtureHub({});
-    const real = hub.get.bind(hub);
-    hub.get = (async (path: string) => {
-      if (path.startsWith("/motis/geocode") && fail) throw new Error("boom");
-      if (path.startsWith("/motis/geocode")) return [{ name: "Maia (Igreja)", lat: 41.2295, lon: -8.6208 }];
-      return real(path);
-    }) as typeof hub.get;
-    const app = createApp({ hub, now: () => NOW });
-    expect((await app.request("/stops?near=Igreja")).status).toBeGreaterThanOrEqual(500);
-    fail = false;
-    expect((await app.request("/stops?near=Igreja")).status).toBe(200);
+  it("near a name used in places far apart lists the candidates, never picking one", async () => {
+    const { status, body, calls } = await near("Igreja");
+    expect(status).toBe(409);
+    expect(body.error.code).toBe("STOP_AMBIGUOUS");
+    const { candidates, totalCandidates } = body.error.details;
+    expect(candidates.length).toBeGreaterThan(1);
+    expect(totalCandidates).toBe(candidates.length);
+    for (const c of candidates) {
+      expect(c).toMatchObject({ name: "Igreja", stopIds: expect.any(Array), municipality: expect.any(String), lines: expect.any(Array) });
+    }
+    hubOnly(calls);
   });
 
-  describe("ranks the geocoder's answers", () => {
-    const hit = (name: string, area: string, lat = 41.2295, lon = -8.6208) => ({ name, lat, lon, areas: [{ name: area, adminLevel: 8, default: true }] });
-    const places = async (geocode: unknown[], near: string) => {
-      const { body } = await get(makeApp({ "/motis/geocode": geocode }).app, `/stops?near=${encodeURIComponent(near)}`);
-      return [body.place.name, ...(body.otherPlaces ?? []).map((p: Json) => p.name)];
-    };
-
-    it("puts a place named by the query above a place inside it that the geocoder lists first", async () => {
-      // Recorded 2026-12-18: the bookshop was answered as the place, the university third.
-      const geocode = [
-        hit("Livraria da Universidade de Aveiro", "Glória e Vera Cruz"),
-        hit("Biblioteca da Universidade de Aveiro", "Glória e Vera Cruz"),
-        hit("Universidade de Aveiro", "Glória e Vera Cruz"),
-        hit("Universidade de Aveiro", "Aradas"),
-        hit("Cantina de Santiago - Universidade de Aveiro", "Glória e Vera Cruz"),
-      ];
-      expect(await places(geocode, "Universidade de Aveiro")).toEqual([
-        "Universidade de Aveiro",
-        "Universidade de Aveiro",
-        "Livraria da Universidade de Aveiro",
-        "Biblioteca da Universidade de Aveiro",
-        "Cantina de Santiago - Universidade de Aveiro",
-      ]);
+  it("takes the poles of one name nearby as one place, and lists at most 20 places", async () => {
+    const [record] = data<Json[]>("stops.json").filter((s) => s.flags?.[0]?.stop_id === "prg:mai:552");
+    const pole = (n: number, latitude: number) => ({
+      ...record,
+      _id: String(900000 + n),
+      name: "Largo Novo",
+      latitude,
+      longitude: -8.6,
+      legacy_ids: [`prg:mai:9${n}`],
+      flags: [{ ...record.flags[0], stop_id: `prg:mai:9${n}` }],
     });
-
-    it("keeps the geocoder's order among names that begin with the query: the parish, not the hamlet named exactly", async () => {
-      const geocode = [hit("Baguim do Monte", "Rio Tinto"), hit("Baguim", "Alfena"), hit("Capela de Baguim", "Rio Tinto")];
-      expect(await places(geocode, "Baguim")).toEqual(["Baguim do Monte", "Baguim", "Capela de Baguim"]);
-      expect(await places([geocode[1], geocode[0]], "Baguim")).toEqual(["Baguim", "Baguim do Monte"]);
-    });
-
-    describe("prefers places inside the area UNIR serves", () => {
-      // The fixture network spans Gaia to Maia; 41.05,-8.70 is inside its bounding box but over 1 km from every stop,
-      // like the parish "Espinho" near Braga is inside the live network's box.
-      const far = { lat: 41.05, lon: -8.7 };
-      const named = (name: string, area: string, at: { lat: number; lon: number }, extra: string[] = []) => ({
-        name,
-        ...at,
-        areas: [...extra.map((n) => ({ name: n, adminLevel: 7 })), { name: area, adminLevel: 8, default: true }],
-      });
-      const maia = { lat: 41.2295, lon: -8.6208 };
-
-      it("answers the namesake that has UNIR stops nearby, not the one listed first that has none", async () => {
-        const geocode = [named("Espinho", "Espinho", far, ["Braga"]), named("Espinho", "Espinho", maia, ["Aveiro"])];
-        const { body } = await get(makeApp({ "/motis/geocode": geocode }).app, "/stops?near=Espinho");
-        expect(body.place).toMatchObject({ latitude: maia.lat, longitude: maia.lon });
-        expect(body.stops.length).toBeGreaterThan(0);
-        expect(body.otherPlaces).toEqual([expect.objectContaining({ latitude: far.lat })]);
-      });
-
-      it("plans to the served namesake instead of failing with NO_STOPS_NEARBY", async () => {
-        const geocode = [named("Espinho", "Espinho", far), named("Espinho", "Espinho", maia)];
-        const { app } = makeApp({ "/motis/geocode": geocode, "/53JAZ/plans": PLANNER_PLANS, "/53JAZ/eta": [] });
-        const res = await app.request("/plan?from=Espinho&to=prg:mai:518&after=07:55");
-        expect(res.status).not.toBe(404);
-        expect(((await res.json()) as Json).from).toMatchObject({ type: "place", latitude: maia.lat });
-      });
-
-      it("still prefers the town named by its own area over a shop of that name elsewhere in the area", async () => {
-        const geocode = [named("Espinho Cópia", "Mafamude", maia, ["Vila Nova de Gaia"]), named("Espinho", "Espinho", { lat: 41.2296, lon: -8.6207 })];
-        const { body } = await get(makeApp({ "/motis/geocode": geocode }).app, "/stops?near=Espinho");
-        expect(body.place.name).toBe("Espinho");
-      });
-
-      it("does not let a weaker match that has stops nearby beat an exact match that has none", async () => {
-        const geocode = [named("Livraria Espinho", "Maia", maia), named("Espinho", "Espinho", far)];
-        const { body } = await get(makeApp({ "/motis/geocode": geocode }).app, "/stops?near=Espinho");
-        expect(body.place).toMatchObject({ name: "Espinho", latitude: far.lat });
-      });
-
-      it("keeps today's answer when the only candidate is outside the area: no stops nearby", async () => {
-        const { app } = makeApp({ "/motis/geocode": [named("Espinho", "Espinho", far)], "/53JAZ/plans": PLANNER_PLANS, "/53JAZ/eta": [] });
-        const stops = await get(app, "/stops?near=Espinho");
-        expect(stops.body.place).toMatchObject({ latitude: far.lat });
-        expect(stops.body.stops).toEqual([]);
-        const plan = await get(app, "/plan?from=Espinho&to=prg:mai:518&after=07:55");
-        expect(plan.status).toBe(404);
-        expect(plan.body.error?.code ?? plan.body.code).toBe("NO_STOPS_NEARBY");
-      });
-
-      it("keeps the fit and the geocoder's order when every candidate is inside the area", async () => {
-        const geocode = [named("Baguim do Monte", "Rio Tinto", maia), named("Baguim", "Alfena", maia), named("Capela de Baguim", "Rio Tinto", maia)];
-        expect(await places(geocode, "Baguim")).toEqual(["Baguim do Monte", "Baguim", "Capela de Baguim"]);
-      });
-
-      it("does not touch coordinates or exact stop ids", async () => {
-        const { app } = makeApp({ "/motis/geocode": [named("Espinho", "Espinho", maia)] });
-        expect((await get(app, `/stops?near=${far.lat},${far.lon}`)).body.place).toMatchObject({ source: "coordinates", latitude: far.lat });
-        expect((await get(app, "/stops?query=maia%20igreja")).body.stops[0].id).toBe("prg:mai:552");
-      });
-    });
-
-    it("ranks by the words the name begins with, after accents, case and connecting words", () => {
-      const p = (name: string, area: string | null = null): Place => ({ name, area, latitude: 0, longitude: 0, source: "geocoder" });
-      const q = normalize("universidade de aveiro");
-      expect(placeFit(p("Universidade de Aveiro"), q)).toBe(101);
-      expect(placeFit(p("UNIVERSIDADE DE AVEIRO - Reitoria"), q)).toBe(101);
-      expect(placeFit(p("Livraria da Universidade de Aveiro"), q)).toBe(100);
-      expect(placeFit(p("Aveiro Universidade"), q)).toBe(100);
-      expect(placeFit(p("Universidade", "Aveiro"), q)).toBeLessThan(100);
-      expect(placeFit(p("Universidade do Porto"), q)).toBe(0);
-    });
+    const close = await near("Largo Novo", { "/53JAZ/network/stops": [pole(10, 41.2), pole(11, 41.201)] });
+    expect(close.body.place).toEqual({ name: "Largo Novo", latitude: 41.2005, longitude: -8.6, source: "stop", stopIds: ["prg:mai:910", "prg:mai:911"] });
+    const many = await near("Largo Novo", { "/53JAZ/network/stops": Array.from({ length: 25 }, (_, i) => pole(10 + i, 41 + i / 100)) });
+    expect(many.body.error.details.candidates).toHaveLength(20);
+    expect(many.body.error.details.totalCandidates).toBe(25);
   });
 
-  describe("names a place by its town or parish, not by a union of parishes", () => {
-    it("Casa da Música is in Porto; the union stays as parish (recorded 2026-12-22)", async () => {
-      const app = createApp({ hub: espinhoHub().hub, now: () => NOW });
-      const { body } = await get(app, `/stops?near=${encodeURIComponent("Casa da Música")}`);
-      expect(body.place).toMatchObject({ name: "Casa da Música", area: "Porto", parish: "Cedofeita, Santo Ildefonso, Sé, Miragaia, São Nicolau e Vitória" });
-      expect(body.otherPlaces.map((p: Json) => p.area)).not.toContain("Cedofeita, Santo Ildefonso, Sé, Miragaia, São Nicolau e Vitória");
-      const espinho = (await get(app, "/stops?near=Espinho")).body.place;
-      expect(espinho).toMatchObject({ name: "Espinho", area: "Espinho" });
-      expect(espinho.parish).toBeUndefined();
-    });
-
-    it("still ranks by the parish the geocoder gives: Rio Tinto (Gondomar) over Fonte Boa e Rio Tinto (Esposende)", async () => {
-      const { body } = await get(
-        makeApp({
-          "/53JAZ/network/stops": [...data<unknown[]>("stops.json"), ...data<unknown[]>("stops-rio-tinto.json")],
-          "/motis/geocode": data<unknown[]>("geocode-estacao-rio-tinto.json"),
-        }).app,
-        "/stops?near=Esta%C3%A7%C3%A3o%20de%20Rio%20Tinto&radius=300",
-      );
-      expect(body.place).toMatchObject({ name: "Praça da Estação", area: "Rio Tinto" });
-      const esposende = body.otherPlaces.find((p: Json) => p.name === "Estação de serviço");
-      expect(esposende).toMatchObject({ area: "Esposende", parish: "Fonte Boa e Rio Tinto" });
-    });
+  it("refuses any other text, without repeating it, and sends it nowhere", async () => {
+    for (const text of ["Hospital Secreto", "Rua Secreta, 12", "Maia Igreja Secreta", "95,-8 secreto"]) {
+      const { status, body, calls } = await near(text);
+      expect(status, text).toBe(404);
+      expect(body.error, text).toEqual({
+        code: "PLACE_NOT_FOUND",
+        message:
+          'Unknown place. This server accepts an exact stop name, a stop id or "lat,lon", not other place names or addresses. Search stop names with find_stops (query).',
+      });
+      hubOnly(calls);
+    }
   });
 
   describe("Rio Tinto train station (recorded hub data)", () => {
-    // The fixture network plus the poles around Rio Tinto station and two in Apúlia (Esposende). The Apúlia poles
-    // matter: they stretch the network box north far enough that the geocoder's wrong answer (a service station in
-    // "Fonte Boa e Rio Tinto", Esposende) is inside it, as it is on the live network.
-    const rioTinto = () =>
-      makeApp({
-        "/53JAZ/network/stops": [...data<unknown[]>("stops.json"), ...data<unknown[]>("stops-rio-tinto.json")],
-        "/motis/geocode": data<unknown[]>("geocode-estacao-rio-tinto.json"),
-      }).app;
+    // The fixture network plus the poles around Rio Tinto station and two in Apúlia (Esposende).
+    const rioTinto = () => makeApp({ "/53JAZ/network/stops": [...data<unknown[]>("stops.json"), ...data<unknown[]>("stops-rio-tinto.json")] }).app;
     const STATION_POLES = ["prg:gon:387", "prg:gon:830", "prg:gon:856", "prg:gon:859"];
 
     it("finds the station's stops by name, ignoring 'de' and word order", async () => {
@@ -257,25 +143,12 @@ describe("GET /stops", () => {
       expect(body.stops.map((s: Json) => s.id).sort()).toEqual(STATION_POLES);
     });
 
-    it("places the station in Rio Tinto (Gondomar), not in Fonte Boa e Rio Tinto (Esposende)", async () => {
-      const { status, body } = await get(rioTinto(), "/stops?near=Esta%C3%A7%C3%A3o%20de%20Rio%20Tinto&radius=300");
+    it("takes the station's stop name in near", async () => {
+      const { status, body } = await get(rioTinto(), "/stops?near=rio%20tinto%20esta%C3%A7%C3%A3o&radius=300");
       expect(status).toBe(200);
-      expect(body.place.area).toBe("Rio Tinto");
-      expect(body.place.partialMatch).toBeUndefined();
-      expect(body.place.latitude).toBeCloseTo(41.185, 2);
+      expect(body.place).toMatchObject({ name: "Rio Tinto (Estação)", source: "stop" });
       expect(body.stops.map((s: Json) => s.id)).toEqual(expect.arrayContaining(STATION_POLES));
     });
-  });
-
-  it("keeps the geocoder's order when no answer accounts for every word (e.g. a typo)", async () => {
-    const geocode = [
-      { name: "Hospital Pedro Hispano", lat: 41.1797, lon: -8.6731, areas: [{ name: "Matosinhos e Leça da Palmeira", adminLevel: 8, default: true }] },
-      { name: "Hospital de São João", lat: 41.1829, lon: -8.6014, areas: [{ name: "Paranhos", adminLevel: 8, default: true }] },
-    ];
-    const { body } = await get(makeApp({ "/motis/geocode": geocode }).app, "/stops?near=Hospital%20Pedro%20Hispnao");
-    expect(body.place.name).toBe("Hospital Pedro Hispano");
-    // ...and says so: no answer had every word, so the place may be wrong.
-    expect(body.place.partialMatch).toBe(true);
   });
 
   it("needs a query or near", async () => {
@@ -369,7 +242,7 @@ describe("GET /lines", () => {
     expect(prefix.body.lines.every((l: Json) => l.id.startsWith("50"))).toBe(true);
   });
 
-  it("finds by place served", async () => {
+  it("finds by locality served", async () => {
     const { body } = await get(makeApp().app, "/lines?query=angeiras");
     expect(body.lines.map((l: Json) => l.id)).toContain("5001");
   });
