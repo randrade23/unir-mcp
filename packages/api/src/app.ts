@@ -11,6 +11,7 @@ import { dateToInt, DepartureService } from "./services/departures.js";
 import { GtfsStore } from "./services/gtfs.js";
 import { LiveService } from "./services/live.js";
 import { LineService } from "./services/lines.js";
+import { noticeField, upcomingNoticeField } from "./services/notices.js";
 import { resolveStopId } from "./services/network-index.js";
 import { NetworkService } from "./services/network.js";
 import { PlannerService } from "./services/planner.js";
@@ -141,14 +142,18 @@ export function createApp(deps: AppDeps = {}) {
     ),
     async (c) => {
       const q = c.req.valid("query");
-      return c.json(await departures.board(c.req.param("stop"), date(q.date, now()), { after: q.after, line: q.line, limit: q.limit, now: now() }));
+      const t = now();
+      const day = date(q.date, t);
+      return c.json({ ...(await departures.board(c.req.param("stop"), day, { after: q.after, line: q.line, limit: q.limit, now: t })), ...noticeField([day], t) });
     },
   );
 
   // ---- trips & vehicles ----
 
   app.get("/trips/:tripId", zValidator("query", z.object({ date: z.string().optional() }), validationHook), async (c) => {
-    return c.json(await live.trip(c.req.param("tripId"), date(c.req.valid("query").date, now()), now()));
+    const t = now();
+    const day = date(c.req.valid("query").date, t);
+    return c.json({ ...(await live.trip(c.req.param("tripId"), day, t)), ...noticeField([day], t) });
   });
 
   app.get(
@@ -156,7 +161,8 @@ export function createApp(deps: AppDeps = {}) {
     zValidator("query", z.object({ line: z.string().optional(), vehicleId: z.string().optional() }), validationHook),
     async (c) => {
       const q = c.req.valid("query");
-      return c.json(await live.vehicles({ line: q.line, vehicleId: q.vehicleId }, now()));
+      const t = now();
+      return c.json({ ...(await live.vehicles({ line: q.line, vehicleId: q.vehicleId }, t)), ...noticeField([lisbonNow(t).date], t) });
     },
   );
 
@@ -188,12 +194,16 @@ export function createApp(deps: AppDeps = {}) {
     ),
     async (c) => {
       const q = c.req.valid("query");
-      return c.json(await departures.lineSchedule(c.req.param("line"), date(q.date, now()), { direction: q.direction, stop: q.stop }));
+      const t = now();
+      const day = date(q.date, t);
+      return c.json({ ...(await departures.lineSchedule(c.req.param("line"), day, { direction: q.direction, stop: q.stop })), ...noticeField([day], t) });
     },
   );
 
   app.get("/lines/:line", zValidator("query", z.object({ date: z.string().optional() }), validationHook), async (c) => {
-    return c.json(await lines.detail(c.req.param("line"), date(c.req.valid("query").date, now())));
+    const t = now();
+    const day = date(c.req.valid("query").date, t);
+    return c.json({ ...(await lines.detail(c.req.param("line"), day)), ...noticeField([day], t) });
   });
 
   // ---- trip planning & alerts ----
@@ -215,18 +225,21 @@ export function createApp(deps: AppDeps = {}) {
     ),
     async (c) => {
       const q = c.req.valid("query");
-      return c.json(
-        await planner.plan({
+      const t = now();
+      const day = date(q.date, t);
+      return c.json({
+        ...(await planner.plan({
           from: q.from,
           to: q.to,
-          date: date(q.date, now()),
+          date: day,
           after: q.after,
           maxTransfers: q.maxTransfers,
           maxWalkM: q.maxWalk,
           limit: q.limit,
-          now: now(),
-        }),
-      );
+          now: t,
+        })),
+        ...noticeField([day], t),
+      });
     },
   );
 
@@ -248,24 +261,28 @@ export function createApp(deps: AppDeps = {}) {
     ),
     async (c) => {
       const q = c.req.valid("query");
-      return c.json(
-        await planner.planMany({
+      const t = now();
+      const day = date(q.date, t);
+      return c.json({
+        ...(await planner.planMany({
           from: q.from,
           to: q.to,
-          date: date(q.date, now()),
+          date: day,
           after: q.after,
           maxTransfers: q.maxTransfers,
           maxWalkM: q.maxWalk,
           limit: q.limit,
-          now: now(),
-        }),
-      );
+          now: t,
+        })),
+        ...noticeField([day], t),
+      });
     },
   );
 
   app.get("/alerts", zValidator("query", z.object({ line: z.string().optional(), stop: z.string().optional() }), validationHook), async (c) => {
     const q = c.req.valid("query");
-    return c.json(await alerts.list({ line: q.line, stop: q.stop, now: now() }));
+    const t = now();
+    return c.json({ ...(await alerts.list({ line: q.line, stop: q.stop, now: t })), ...upcomingNoticeField(t) });
   });
 
   return app;
