@@ -8,6 +8,7 @@ const DATE_DESC = 'Service date: "YYYY-MM-DD", "today" or "tomorrow" (Portugal t
 const LINE_DESC = 'Line number, e.g. "5001" (unique across UNIR lots), or the hub line id, e.g. "[KJTOU]5001".';
 const STOP_DESC = 'Stop id from find_stops: the pole code, e.g. "prg:mai:552" (a hub stop id like "106736" also works). Not a name.';
 const TIME_DESC = 'Only from this time on, "HH:mm". Defaults to now when the date is today, else 00:00.';
+const NOTICES_DESC = "notices: announcements such as a strike or a closure: tell the user; the buses listed may not run.";
 
 function ok(data: unknown): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(data) }] };
@@ -123,7 +124,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
       title: "UNIR line route",
       description:
         "Shows one line's directions (headsign) and, for each, the ordered stops with their ids, plus whether the direction runs on the " +
-        "given date, how many trips it has that day, and the next date it runs.",
+        "given date, how many trips it has that day, and the next date it runs. " +
+        NOTICES_DESC,
       inputSchema: {
         line: z.string().describe(LINE_DESC),
         date: z.string().optional().describe(DATE_DESC),
@@ -142,7 +144,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
         "road, the live ETA, delay in minutes and vehicle. Rows without realtime are timetable only (the bus has no live data yet). Buses that " +
         "end their trip at this stop are not departures. timetable.lotsWithoutTimetable lists lots whose buses " +
         "are missing because they publish no timetable for the date, and timetable.lotsWithoutService lots whose timetable runs no trip " +
-        "on it (on a weekday, likely a gap in the published timetable: say so). Future dates give the timetable.",
+        "on it (on a weekday, likely a gap in the published timetable: say so). Future dates give the timetable. " +
+        NOTICES_DESC,
       inputSchema: {
         stop: z.string().describe(STOP_DESC),
         date: z.string().optional().describe(DATE_DESC),
@@ -164,7 +167,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
       title: "UNIR line timetable",
       description:
         "A line's timetable for one day: per direction, every departure time from the first stop, or from the given stop, with the " +
-        "arrival time at the end of the line. Answers \"when does the 5001 leave X on Saturday?\".",
+        "arrival time at the end of the line. Answers \"when does the 5001 leave X on Saturday?\". " +
+        NOTICES_DESC,
       inputSchema: {
         line: z.string().describe(LINE_DESC),
         date: z.string().optional().describe(DATE_DESC),
@@ -184,7 +188,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
         "One trip (a single run of a line) from first to last stop: per stop the scheduled time and, while the bus is on the road, the " +
         "live ETA, delay and status (passed / next / upcoming; status is null without live data). Also the buses reporting this trip " +
         "(position, speed in km/h, fix age) and the bus the ETAs assign to it. Take tripId from get_departures or get_vehicles. A trip " +
-        "that runs past midnight belongs to the service date it started on; asking for the next day finds it when that is unambiguous.",
+        "that runs past midnight belongs to the service date it started on; asking for the next day finds it when that is unambiguous. " +
+        NOTICES_DESC,
       inputSchema: {
         tripId: z.string().describe('Trip id as given by get_departures or get_vehicles, e.g. "[6SZUY][KJTOU]A-U:5001:0:1:0755".'),
         date: z.string().optional().describe(DATE_DESC),
@@ -232,7 +237,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
         "Changes allow at least 2 minutes; walking is 1.2 m/s on 1.3x the straight line. Only UNIR buses: " +
         "for trains use the CP tools, and Metro do Porto / STCP are not covered. timetable.lotsWithoutTimetable lists lots with no " +
         "timetable for the date and timetable.lotsWithoutService lots whose timetable runs no trip on it: their buses are left out (on a " +
-        "weekday, likely a gap in the published timetable: say so, as a direct bus of that lot may be missing).",
+        "weekday, likely a gap in the published timetable: say so, as a direct bus of that lot may be missing). " +
+        NOTICES_DESC,
       inputSchema: {
         from: z.string().describe("Origin. " + ENDPOINT_DESC),
         to: z.string().describe("Destination. " + ENDPOINT_DESC),
@@ -261,7 +267,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
         "each with to (as given), destination (where it resolved), itineraries (the same itineraries as plan_trip, default 3 each) " +
         "and note when none was found. A destination that cannot be resolved (unknown place, no stop nearby, same stop as the origin) has " +
         "error {code, message} and empty itineraries; the others are unaffected. No backups: use plan_trip for those. Same rules as plan_trip: " +
-        "UNIR buses only, live times from now on, timetable.lotsWithoutTimetable / lotsWithoutService.",
+        "UNIR buses only, live times from now on, timetable.lotsWithoutTimetable / lotsWithoutService. " +
+        NOTICES_DESC,
       inputSchema: {
         from: z.string().describe("Origin. " + ENDPOINT_DESC),
         to: z.array(z.string()).min(1).max(12).describe("Destinations, 1 to 12, each as in plan_trip's to (stop id, stop name or \"lat,lon\"). Results come back in this order."),
@@ -286,7 +293,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
       description:
         "Current and upcoming service alerts (detours, delays, stops moved, extra or reduced service) published for UNIR, with title, " +
         "description, cause, effect, period, whether active now, lot, and the lines and stops (ids) concerned. Filter by line (alerts " +
-        "naming it, plus alerts for its whole lot) or by stop (alerts naming it, or any line serving it). UNIR often publishes none.",
+        "naming it, plus alerts for its whole lot) or by stop (alerts naming it, or any line serving it). UNIR often publishes none. " +
+        NOTICES_DESC,
       inputSchema: {
         line: z.string().optional().describe(LINE_DESC),
         stop: z.string().optional().describe(STOP_DESC),

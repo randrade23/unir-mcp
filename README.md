@@ -132,6 +132,7 @@ The MCP server's `find_stops` and `get_departures` answers are compact: no hub-i
 - **Live ETAs**: the hub's `/eta`, read at most every 10 s. They are checked before use: an ETA must name the same pole, and flat predictions are discarded.
 - **Live positions**: the hub's `/vehicles/positions`, read at most every 10 s. Nothing older is served.
 - **Alerts**: the hub's `/alerts`, read at most every 30 s.
+- **Notices**: kept by hand in `packages/api/src/services/notices-data.ts`, for what the hub may not say (a strike, a closure). An entry has an `id`, a `sourceUrl`, `publishedAt`, a Portuguese `text` in our own words (at most 200 characters) and a `period: { from: "2026-12-31T04:00", until: "2027-01-02T04:00" }` in Lisbon time. Answers about a date the period touches carry `notices: [{text, sourceUrl, publishedAt}]`, and `/alerts` every one not over yet. It expires at `until` with nothing to deploy. cp-mcp, metroporto-mcp and stcp-mcp take the same `period`.
 
 ## REST API
 

@@ -64,6 +64,12 @@ export function isTime(s: string): boolean {
   return TIME_RE.test(s);
 }
 
+/** A Lisbon wall-clock "YYYY-MM-DDTHH:mm" that exists in the calendar. */
+export function isLisbonDateTime(s: string): boolean {
+  const date = s.slice(0, 10);
+  return s[10] === "T" && isTime(s.slice(11)) && DATE_RE.test(date) && !!new Date(`${date}T00:00:00Z`).toJSON()?.startsWith(date);
+}
+
 /** Accepts "today", "tomorrow", "YYYY-MM-DD" (Lisbon dates). Defaults to today. */
 export function resolveDate(input: string | undefined, now: number = Date.now()): string {
   const today = lisbonNow(now).date;
