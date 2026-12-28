@@ -27,14 +27,14 @@ function setup(now = NOW) {
   };
 }
 
-const TRIP = `/trips/${encodeURIComponent("[6SZUY][KJTOU]A-U:5001:0:1:0755")}`;
+const TRIP = `/trips/${encodeURIComponent("[PLAN1][KONE1]WK:1001:0:1:0755")}`;
 
 describe("notices kept by hand", () => {
   // Monday 7 December, 08:00.
   it("are on every answer about a date they touch, and on no other", async () => {
     const get = setup();
-    const stop = "/stops/prg:mat:839/departures";
-    for (const path of [stop, "/lines/5001", "/lines/5001/schedule", TRIP, "/vehicles?line=5001", "/plan?from=prg:mat:839&to=prg:mat:857", "/plan-many?from=prg:mat:839&to=prg:mat:857"]) {
+    const stop = "/stops/prg:mar:50/departures";
+    for (const path of [stop, "/lines/1001", "/lines/1001/schedule", TRIP, "/vehicles?line=1001", "/plan?from=prg:mar:50&to=prg:mar:40", "/plan-many?from=prg:mar:50&to=prg:mar:40"]) {
       expect(await get(path), path).toEqual([REF]);
     }
     expect(await get(`${stop}?date=2026-12-08`)).toBeUndefined();
@@ -47,8 +47,8 @@ describe("notices kept by hand", () => {
 
   it("expire at `until`, without a deploy", async () => {
     const at = (time: string) => setup(Date.parse(`2026-12-07T${time}:00Z`));
-    expect(await at("09:59")("/lines/5001")).toEqual([REF]);
-    expect(await at("10:00")("/lines/5001")).toBeUndefined();
+    expect(await at("09:59")("/lines/1001")).toEqual([REF]);
+    expect(await at("10:00")("/lines/1001")).toBeUndefined();
     expect(await at("10:00")("/alerts")).toEqual([LATER]);
   });
 });

@@ -18,7 +18,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const echoes = (s: string) => /41\.18|8\.53|41\.14|8\.61|41\.25|8\.70|near|from=|latitude/.test(s);
+const echoes = (s: string) => /41\.18|8\.53|41\.14|8\.61|41\.5|9\.5|near|from=|latitude/.test(s);
 const appWith = (fetchImpl: typeof fetch) => createApp({ hub: new HubClient({ fetchImpl }), now: () => NOW });
 
 describe("logs carry metadata only", () => {
@@ -26,7 +26,7 @@ describe("logs carry metadata only", () => {
     const { hub } = fixtureHub({ "/53JAZ/plans": PLANNER_PLANS, "/53JAZ/eta": [] });
     const app = createApp({ hub, now: () => NOW });
     expect((await app.request(NEAR)).status).toBe(200);
-    const planned = await app.request("/plan?from=41.2540,-8.7068&to=prg:mai:518&date=2026-12-08&after=07:55");
+    const planned = await app.request("/plan?from=41.5006,-9.5&to=prg:alv:2&date=2026-12-08&after=07:55");
     expect(planned.status).toBe(200);
     expect(lines).toEqual([]);
   });
@@ -74,7 +74,7 @@ describe("logs carry metadata only", () => {
     const app = appWith((async () => {
       throw new Error("x");
     }) as unknown as typeof fetch);
-    expect((await app.request("/stops/prg:mai:552")).status).toBe(500);
+    expect((await app.request("/stops/prg:alv:1")).status).toBe(500);
     expect(JSON.parse(lines[0]!).route).toBe("/stops/:stop");
   });
 });
