@@ -1,13 +1,31 @@
 # unir-mcp
 
-An unofficial MCP server for **UNIR**, the bus network of the Área Metropolitana do Porto. It answers questions like these:
+An unofficial MCP server for **UNIR**, the bus network of the Porto metropolitan area.
 
-- which stop is this, and which stops are near a point
-- which lines go somewhere, and what route a line takes
-- when the next buses leave a stop, with live ETAs and delays
-- where a bus is now
-- how to get from A to B on UNIR, changing buses where needed
-- which service alerts apply to a line or stop
+UNIR has more than 400 lines and 11,000 stops, run by several operators. Fifty-one stops have "Igreja" in their name, and a shared pole appears once for each operator that uses it. This server sorts out which stop is which and combines the timetable with live arrival times, so an AI assistant can tell you when your bus is due.
+
+You can ask things like:
+
+- "When does the next 5001 leave Maia (Igreja)?"
+- "Which UNIR lines go to Póvoa de Varzim?"
+- "Where is the bus on this line now, and how late is it?"
+- "How do I get from Maia to Matosinhos on UNIR, changing if I have to?"
+
+**What it does well**
+
+- Lists the next buses at a stop from every operator that serves it, with live times and delays when they are available.
+- Plans journeys with up to three changes, including walks between nearby stops, and suggests earlier buses as a backup.
+- Searches stops by municipality, so you can find the right "Igreja".
+
+**What it doesn't do**
+
+- Fares and tickets. The source has no fare data.
+- Service alerts, for now. The tool exists, but UNIR publishes no alerts yet.
+- Street addresses and landmarks. It takes a stop name, a stop id or coordinates.
+- Other operators. See [stcp-mcp](https://github.com/randrade23/stcp-mcp) for STCP and [metroporto-mcp](https://github.com/randrade23/metroporto-mcp) for Metro do Porto, or [cp-mcp](https://github.com/randrade23/cp-mcp) for CP trains. Each server plans journeys on its own network only.
+- Hosting. You run it on your own computer or server.
+
+## How it works
 
 ```
 agent ──MCP/stdio──▶ packages/mcp ──HTTP──▶ packages/api ──HTTPS──▶ TML Mobilidade hub (public, org 53JAZ)
@@ -49,7 +67,7 @@ By default the MCP server speaks stdio. Set `MCP_TRANSPORT=http` to serve MCP St
 
 ```bash
 UNIR_API_URL=http://127.0.0.1:8788 MCP_TRANSPORT=http pnpm --filter @unir-mcp/mcp dev
-node scripts/smoke.mjs http://127.0.0.1:8798/mcp     # lists the tools, asserts there are 10, calls none
+node scripts/smoke.mjs http://127.0.0.1:8798/mcp     # lists the tools, asserts there are 11, calls none
 ```
 
 - `POST /mcp` is the MCP endpoint (GET and DELETE answer 405). `GET /healthz` returns `{"ok":true}` and never touches the upstream hub.
@@ -68,7 +86,7 @@ The `Dockerfile` has two targets, built on distroless `nodejs22-debian12:nonroot
 - `ghcr.io/randrade23/unir-mcp-api`
 - `ghcr.io/randrade23/unir-mcp-server`
 
-Tags: `sha-<short>`, `latest` (main), and semver on `v*` tags. The packages start private: grant other repositories read access in each package's settings.
+Tags: `sha-<short>`, `latest` (main), and semver on `v*` tags. The published images are private for now, so build them yourself with `docker compose up -d --build`.
 
 ### Env
 
