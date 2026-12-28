@@ -45,6 +45,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "plan_trip",
   "plan_trips",
   "get_alerts",
+  "list_line_colors",
 ]);
 
 export interface ServerOptions {
@@ -116,6 +117,17 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     (a) => run(() => api.get("/lines", { query: a.query, municipality: a.municipality, limit: a.limit })),
+  );
+
+  register(
+    "list_line_colors",
+    {
+      title: "UNIR line colours",
+      description: "Every line's colour and text colour (\"#RRGGBB\", or null when the operator gives none), for drawing lines in a client. Not needed to answer a question.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    () => run(() => api.get("/line-colors")),
   );
 
   register(

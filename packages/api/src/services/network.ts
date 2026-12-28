@@ -94,6 +94,25 @@ export class NetworkService {
     return { place, stops: ranked.slice(0, limit).map((x) => x.s), truncated: ranked.length > limit };
   }
 
+  /**
+   * Every line's colours, under the number departures and trips give it. A number that lots share gets a colour only if
+   * they agree on it.
+   */
+  async lineColors(): Promise<{ lines: { line: string; color: string | null; textColor: string | null }[] }> {
+    const hex = (s: string | null) => {
+      const m = /^#?([0-9a-f]{6})$/i.exec(s ?? "");
+      return m ? `#${m[1]!.toUpperCase()}` : null;
+    };
+    const byNumber = new Map<string, { line: string; color: string | null; textColor: string | null }>();
+    for (const l of (await this.get()).lines) {
+      const row = { line: l.id, color: hex(l.color), textColor: hex(l.textColor) };
+      const first = byNumber.get(l.id);
+      if (!first) byNumber.set(l.id, row);
+      else if (first.color !== row.color || first.textColor !== row.textColor) byNumber.set(l.id, { line: l.id, color: null, textColor: null });
+    }
+    return { lines: [...byNumber.values()] };
+  }
+
   async searchLines(p: LineSearch): Promise<{ lines: Line[]; truncated: boolean }> {
     const index = await this.get();
     const query = p.query?.trim() || undefined;
