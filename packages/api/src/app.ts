@@ -168,6 +168,8 @@ export function createApp(deps: AppDeps = {}) {
 
   // ---- lines ----
 
+  app.get("/line-colors", async (c) => c.json(await network.lineColors()));
+
   app.get(
     "/lines",
     zValidator(

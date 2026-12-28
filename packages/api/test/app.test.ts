@@ -248,6 +248,18 @@ describe("GET /lines", () => {
   });
 });
 
+describe("GET /line-colors", () => {
+  it("gives every line once, as #RRGGBB", async () => {
+    const { status, body } = await get(makeApp().app, "/line-colors");
+    expect(status).toBe(200);
+    const numbers = body.lines.map((l: Json) => l.line);
+    expect(numbers).toContain("5001");
+    expect(new Set(numbers).size).toBe(numbers.length);
+    for (const l of body.lines) for (const c of [l.color, l.textColor]) if (c !== null) expect(c).toMatch(/^#[0-9A-F]{6}$/);
+    expect(body.lines.some((l: Json) => l.color)).toBe(true);
+  });
+});
+
 describe("GET /lines/:line", () => {
   it("returns each direction's ordered stops and its service on the date", async () => {
     const { status, body } = await get(makeApp().app, "/lines/5001?date=2026-12-07");

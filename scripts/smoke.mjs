@@ -15,6 +15,7 @@ const EXPECTED = [
   "plan_trip",
   "plan_trips",
   "get_alerts",
+  "list_line_colors",
 ];
 
 const url = process.argv[2];

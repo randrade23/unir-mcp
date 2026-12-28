@@ -106,6 +106,7 @@ Stops are identified by id, never by name. Names are only searched by `find_stop
 | `plan_trip` | A to B on UNIR buses, **with changes** (up to 2 by default, across lots), from stop ids, exact stop names or `lat,lon`. Returns the options no other beats on leaving later, arriving earlier and changing less, with walk and bus legs. From now on, the search uses the live times of buses on the road. |
 | `plan_trips` | `plan_trip` from one origin to 1 to 12 destinations (`to` is an array) in one call and one routing pass. Returns `provider` (`"unir"`), the resolved `from`, and `results`: one per destination, in input order, each with `to` (as given), `destination`, `itineraries` (same as `plan_trip`, default 3), `note`, or an `error {code, message}` that fails only that destination. No backups. |
 | `get_alerts` | Current and upcoming service alerts, by line or by stop, mapped to line numbers and stop ids. UNIR publishes none yet. |
+| `list_line_colors` | Every line's colour and text colour (`#RRGGBB`, or null when the feed gives none), for a client to draw lines in. No other tool answer needs it. |
 
 The MCP server's `find_stops` and `get_departures` answers are compact: no hub-internal ids, line colours or per-row null and false values. The REST API answers in full.
 
@@ -140,6 +141,7 @@ The MCP server's `find_stops` and `get_departures` answers are compact: no hub-i
 GET /stops?query=&municipality=&near=lat,lon|stop&radius=&limit=
 GET /stops/:stop                 (prg id or hub id)
 GET /lines?query=&municipality=&limit=
+GET /line-colors
 GET /lines/:line?date=
 GET /stops/:stop/departures?date=&after=HH:mm&line=&limit=
 GET /lines/:line/schedule?date=&direction=0|1&stop=
