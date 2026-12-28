@@ -5,7 +5,7 @@ import { cmp, cmpLineNumber } from "../lib/text.js";
 /**
  * Pure, deterministic indexes over the hub's static network data.
  *
- * Identity rules (docs/plan.md, "Identity rules"):
+ * Identity rules (see the wiki, "Architecture"):
  * - A stop is a physical pole, keyed by its legacy "prg:xxx:n" code. The hub keeps one stop record per lot
  *   at a shared pole; those sibling records are grouped under the pole.
  * - (agency_id, legacy id) -> hub stop id is the only legacy mapping. A legacy id alone is not unique.

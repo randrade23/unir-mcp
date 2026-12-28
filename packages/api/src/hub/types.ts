@@ -1,6 +1,6 @@
 /**
  * Raw shapes returned by the TML Mobilidade hub (go.tmlmobilidade.pt/hub/api/v1).
- * Only the fields we use are typed. See docs/tml-hub-api.md.
+ * Only the fields we use are typed. See the wiki, "Data sources".
  */
 
 export interface HubEnvelope<T> {
