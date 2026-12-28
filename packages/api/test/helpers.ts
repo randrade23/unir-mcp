@@ -1,10 +1,7 @@
-import { readFileSync } from "node:fs";
 import { strToU8, zipSync } from "fflate";
 import { HubClient } from "../src/hub/client.js";
-import type { HubEnvelope, HubEta, HubPlan, HubVehiclePosition } from "../src/hub/types.js";
-
-export const fixture = <T>(name: string): T => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8")) as T;
-export const data = <T>(name: string): T => fixture<HubEnvelope<T>>(name).data;
+import type { HubEta, HubPlan, HubVehiclePosition } from "../src/hub/types.js";
+import { AGENCIES, DETOUR, LINES, STOPS } from "./network-data.js";
 
 /** Monday 2026-12-07 08:00 in Lisbon (WET = UTC). 2026-12-08 is a public holiday. */
 export const NOW = Date.parse("2026-12-07T08:00:00Z");
@@ -13,93 +10,93 @@ export const at = (hhmm: string, day = "2026-12-07") => Date.parse(`${day}T${hhm
 const csv = (rows: string[][]) => rows.map((r) => r.join(",")).join("\n") + "\n";
 
 /**
- * Two synthetic lot plans on real poles from the stop fixture:
- * - UT1 (KJTOU, plan 6SZUY): calendar.txt weekday/Saturday services, swapped on the 8 Dec holiday by calendar_dates;
- *   line 5001 incl. a trip past midnight; line 6012 one way through Maia (Igreja), the other way ending there.
- * - UT2 (1H6XC, plan FR6KW): calendar.txt only; line 7001 through Maia (Igreja), the pole UT1 also serves.
+ * Two synthetic lot plans on the poles of network-data.ts:
+ * - UT1 (KONE1, plan PLAN1): calendar.txt weekday/Saturday services, swapped on the 8 Dec holiday by calendar_dates;
+ *   line 1001 incl. a trip past midnight; line 1012 one way through Alvora (Igreja), the other way ending there.
+ * - UT2 (2TWO2, plan PLAN2): calendar.txt only; line 2001 through Alvora (Igreja), the pole UT1 also serves.
  */
 export const PLAN_FILES: Record<string, Record<string, string>> = {
-  "6SZUY": {
+  "PLAN1": {
     "calendar.txt": csv([
       ["service_id", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "start_date", "end_date"],
-      ["A-U", "1", "1", "1", "1", "1", "0", "0", "20260901", "20270831"],
-      ["A-S", "0", "0", "0", "0", "0", "1", "0", "20260901", "20270831"],
+      ["WK", "1", "1", "1", "1", "1", "0", "0", "20260901", "20270831"],
+      ["SA", "0", "0", "0", "0", "0", "1", "0", "20260901", "20270831"],
     ]),
     "calendar_dates.txt": csv([
       ["service_id", "date", "exception_type"],
-      ["A-U", "20261208", "2"],
-      ["A-S", "20261208", "1"],
+      ["WK", "20261208", "2"],
+      ["SA", "20261208", "1"],
     ]),
     "routes.txt": csv([
       ["route_id", "route_short_name", "route_long_name"],
-      ["ln:5001:0", "5001", "Perafita - Sete Bicas"],
-      ["ln:6012:0", "6012", "Castêlo da Maia - Areosa"],
+      ["ln:1001:0", "1001", "Pescadores - Cinco Fontes"],
+      ["ln:1012:0", "1012", "Castêlo de Alvora - Cinco Fontes"],
     ]),
     "trips.txt": csv([
       ["route_id", "service_id", "trip_id", "trip_headsign", "trip_short_name", "direction_id", "shape_id", "pattern_id"],
-      ["ln:5001:0", "A-U", "A-U:5001:0:1:0755", "Sete Bicas (Metro)", "5001", "0", "rt:5001:0:1", "rt:5001:0:1"],
-      ["ln:5001:0", "A-U", "A-U:5001:0:1:2350", "Sete Bicas (Metro)", "5001", "0", "rt:5001:0:1", "rt:5001:0:1"],
-      ["ln:5001:0", "A-S", "A-S:5001:0:1:0900", "Sete Bicas (Metro)", "5001", "0", "rt:5001:0:1", "rt:5001:0:1"],
-      ["ln:6012:0", "A-U", "A-U:6012:0:2:0700", "Areosa (via Maia)", "6012", "1", "rt:6012:0:2", "rt:6012:0:2"],
-      ["ln:6012:0", "A-U", "A-U:6012:0:1:0730", "Castêlo da Maia", "6012", "0", "rt:6012:0:1", "rt:6012:0:1"],
+      ["ln:1001:0", "WK", "WK:1001:0:1:0755", "Cinco Fontes (Metro)", "1001", "0", "rt:1001:0:1", "rt:1001:0:1"],
+      ["ln:1001:0", "WK", "WK:1001:0:1:2350", "Cinco Fontes (Metro)", "1001", "0", "rt:1001:0:1", "rt:1001:0:1"],
+      ["ln:1001:0", "SA", "SA:1001:0:1:0900", "Cinco Fontes (Metro)", "1001", "0", "rt:1001:0:1", "rt:1001:0:1"],
+      ["ln:1012:0", "WK", "WK:1012:0:2:0700", "Cinco Fontes (via Alvora)", "1012", "1", "rt:1012:0:2", "rt:1012:0:2"],
+      ["ln:1012:0", "WK", "WK:1012:0:1:0730", "Castêlo de Alvora", "1012", "0", "rt:1012:0:1", "rt:1012:0:1"],
     ]),
     "stop_times.txt": csv([
       ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence", "shape_dist_traveled"],
-      ["A-U:5001:0:1:0755", "07:55:00", "07:55:00", "prg:mat:839", "1", "0.0"],
-      ["A-U:5001:0:1:0755", "07:58:00", "07:58:00", "prg:mat:200", "2", "0.2"],
-      ["A-U:5001:0:1:0755", "08:30:00", "08:30:00", "prg:mat:229", "3", "9.1"],
-      ["A-U:5001:0:1:0755", "08:50:00", "08:50:00", "prg:mat:857", "4", "14.0"],
-      ["A-U:5001:0:1:2350", "23:50:00", "23:50:00", "prg:mat:839", "1", "0.0"],
-      ["A-U:5001:0:1:2350", "23:55:00", "23:55:00", "prg:mat:200", "2", "0.2"],
-      ["A-U:5001:0:1:2350", "24:10:00", "24:10:00", "prg:mat:229", "3", "9.1"],
-      ["A-U:5001:0:1:2350", "24:30:00", "24:30:00", "prg:mat:857", "4", "14.0"],
-      ["A-S:5001:0:1:0900", "09:00:00", "09:00:00", "prg:mat:839", "1", "0.0"],
-      ["A-S:5001:0:1:0900", "09:03:00", "09:03:00", "prg:mat:200", "2", "0.2"],
-      ["A-S:5001:0:1:0900", "09:35:00", "09:35:00", "prg:mat:229", "3", "9.1"],
-      ["A-S:5001:0:1:0900", "09:55:00", "09:55:00", "prg:mat:857", "4", "14.0"],
-      ["A-U:6012:0:2:0700", "07:00:00", "07:00:00", "prg:mai:518", "1", "0.0"],
-      ["A-U:6012:0:2:0700", "07:14:00", "07:14:00", "prg:mai:552", "2", "3.5"],
-      ["A-U:6012:0:2:0700", "08:00:00", "08:00:00", "prg:mat:857", "3", "12.0"],
-      ["A-U:6012:0:1:0730", "07:30:00", "07:30:00", "prg:mat:857", "1", "0.0"],
-      ["A-U:6012:0:1:0730", "08:05:00", "08:05:00", "prg:mai:552", "2", "8.5"],
+      ["WK:1001:0:1:0755", "07:55:00", "07:55:00", "prg:mar:50", "1", "0.0"],
+      ["WK:1001:0:1:0755", "07:58:00", "07:58:00", "prg:mar:20", "2", "0.2"],
+      ["WK:1001:0:1:0755", "08:30:00", "08:30:00", "prg:mar:30", "3", "9.1"],
+      ["WK:1001:0:1:0755", "08:50:00", "08:50:00", "prg:mar:40", "4", "14.0"],
+      ["WK:1001:0:1:2350", "23:50:00", "23:50:00", "prg:mar:50", "1", "0.0"],
+      ["WK:1001:0:1:2350", "23:55:00", "23:55:00", "prg:mar:20", "2", "0.2"],
+      ["WK:1001:0:1:2350", "24:10:00", "24:10:00", "prg:mar:30", "3", "9.1"],
+      ["WK:1001:0:1:2350", "24:30:00", "24:30:00", "prg:mar:40", "4", "14.0"],
+      ["SA:1001:0:1:0900", "09:00:00", "09:00:00", "prg:mar:50", "1", "0.0"],
+      ["SA:1001:0:1:0900", "09:03:00", "09:03:00", "prg:mar:20", "2", "0.2"],
+      ["SA:1001:0:1:0900", "09:35:00", "09:35:00", "prg:mar:30", "3", "9.1"],
+      ["SA:1001:0:1:0900", "09:55:00", "09:55:00", "prg:mar:40", "4", "14.0"],
+      ["WK:1012:0:2:0700", "07:00:00", "07:00:00", "prg:alv:2", "1", "0.0"],
+      ["WK:1012:0:2:0700", "07:14:00", "07:14:00", "prg:alv:1", "2", "3.5"],
+      ["WK:1012:0:2:0700", "08:00:00", "08:00:00", "prg:mar:40", "3", "12.0"],
+      ["WK:1012:0:1:0730", "07:30:00", "07:30:00", "prg:mar:40", "1", "0.0"],
+      ["WK:1012:0:1:0730", "08:05:00", "08:05:00", "prg:alv:1", "2", "8.5"],
     ]),
   },
-  FR6KW: {
+  PLAN2: {
     "calendar.txt": csv([
       ["service_id", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "start_date", "end_date"],
       ["4200", "1", "1", "1", "1", "1", "0", "0", "20261101", "20261231"],
     ]),
     "routes.txt": csv([
       ["route_id", "route_short_name", "route_long_name"],
-      ["ln:7001:0", "7001", "Maia - Valongo"],
+      ["ln:2001:0", "2001", "Alvora - Vale Novo"],
     ]),
     "trips.txt": csv([
       ["route_id", "service_id", "trip_id", "trip_headsign", "trip_short_name", "direction_id", "shape_id", "pattern_id"],
-      ["ln:7001:0", "4200", "4200:7001:0:2:0800", "Valongo (Centro) (via Maia)", "7001", "1", "rt:7001:0:2", "rt:7001:0:2"],
+      ["ln:2001:0", "4200", "4200:2001:0:2:0800", "Vale Novo (via Alvora)", "2001", "1", "rt:2001:0:2", "rt:2001:0:2"],
     ]),
     "stop_times.txt": csv([
       ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence", "shape_dist_traveled"],
-      ["4200:7001:0:2:0800", "08:00:00", "08:00:00", "prg:mai:518", "1", "0.0"],
-      ["4200:7001:0:2:0800", "08:12:00", "08:12:00", "prg:mai:552", "2", "2.0"],
-      ["4200:7001:0:2:0800", "08:40:00", "08:40:00", "prg:mat:857", "3", "15.0"],
+      ["4200:2001:0:2:0800", "08:00:00", "08:00:00", "prg:alv:2", "1", "0.0"],
+      ["4200:2001:0:2:0800", "08:12:00", "08:12:00", "prg:alv:1", "2", "2.0"],
+      ["4200:2001:0:2:0800", "08:40:00", "08:40:00", "prg:mar:40", "3", "15.0"],
     ]),
   },
 };
 
 /**
- * A UT3 plan (OP1VZ, PLANR) for the trip planner, weekdays only, on real poles. Served only when a test passes
- * PLANNER_PLANS as the plan list. From Cruz (prg:mat:111) to Castêlo da Maia (prg:mai:518):
+ * A UT3 plan (OTRE3, PLANR) for the trip planner, weekdays only, on the same poles. Served only when a test passes
+ * PLANNER_PLANS as the plan list. From Cruzeiro (prg:mar:10) to Castêlo de Alvora (prg:alv:2):
  * - 9104 goes direct but slowly: 07:50 -> 10:30.
- * - 9101 to Cruz de Pau (prg:mat:229), change to 9102 to Sete Bicas (prg:mat:857), walk 233 m to Parque do
- *   Carriçal (prg:mat:864), take 9103: 08:00 -> 09:40, and an hour-later copy 08:30 -> 10:10.
+ * - 9101 to Cruzeiro do Mar (prg:mar:30), change to 9102 to Cinco Fontes (prg:mar:40), walk 233 m to Parque do
+ *   Moinho (prg:mar:41), take 9103: 08:00 -> 09:40, and an hour-later copy 08:30 -> 10:10.
  * - A last 9101 at 23:00, whose only onward bus is the next morning's.
- * On Thursday 2026-12-10 only (service B), an evening with backups, from Cruz to Castêlo da Maia:
- * - 9201 direct, quick: 18:43 -> 18:50, and 19:08 -> 19:15. The best options. The 18:43 starts at Usf Dunas
- *   (prg:mat:507, 141 m away) at 18:41: one waits for it at Cruz rather than walking there to leave earlier. It
- *   calls at Vilar do Senhor at 18:46, where a backup could change onto it: no backup, as it is the same late bus.
- * - 9202 leaves earlier but is slower: 18:35 -> 18:58, or change at Vilar do Senhor (prg:mat:200) to 9204: -> 18:52.
+ * On Thursday 2026-12-10 only (service B), an evening with backups, from Cruzeiro to Castêlo de Alvora:
+ * - 9201 direct, quick: 18:43 -> 18:50, and 19:08 -> 19:15. The best options. The 18:43 starts at Escola Nova
+ *   (prg:mar:11, 141 m away) at 18:41: one waits for it at Cruzeiro rather than walking there to leave earlier. It
+ *   calls at Vale da Fonte at 18:46, where a backup could change onto it: no backup, as it is the same late bus.
+ * - 9202 leaves earlier but is slower: 18:35 -> 18:58, or change at Vale da Fonte (prg:mar:20) to 9204: -> 18:52.
  *   Hidden by the 18:43, which leaves later and arrives earlier, but worth taking if that one runs late. It too calls
- *   at Usf Dunas first (18:33), where nobody should be sent to catch it.
+ *   at Escola Nova first (18:33), where nobody should be sent to catch it.
  * - 9205 leaves even earlier and is slower still, 18:33 -> 18:59: still before the 19:08 gets there, so a backup too.
  * - 9203 leaves earliest and arrives last, 18:31 -> 19:30: waiting for the 19:08 gets there first, so it is no backup.
  */
@@ -119,48 +116,48 @@ PLAN_FILES.PLANR = {
   ]),
   "trips.txt": csv([
     ["route_id", "service_id", "trip_id", "trip_headsign", "trip_short_name", "direction_id", "shape_id", "pattern_id"],
-    ["ln:9101", "W", "W:9101:0800", "Cruz de Pau", "9101", "0", "p9101", "p9101"],
-    ["ln:9101", "W", "W:9101:0830", "Cruz de Pau", "9101", "0", "p9101", "p9101"],
-    ["ln:9101", "W", "W:9101:2300", "Cruz de Pau", "9101", "0", "p9101", "p9101"],
-    ["ln:9102", "W", "W:9102:0845", "Maia", "9102", "0", "p9102", "p9102"],
-    ["ln:9102", "W", "W:9102:0915", "Maia", "9102", "0", "p9102", "p9102"],
-    ["ln:9103", "W", "W:9103:0910", "Castêlo da Maia", "9103", "0", "p9103", "p9103"],
-    ["ln:9103", "W", "W:9103:0940", "Castêlo da Maia", "9103", "0", "p9103", "p9103"],
-    ["ln:9104", "W", "W:9104:0750", "Castêlo da Maia", "9104", "0", "p9104", "p9104"],
-    ["ln:9201", "B", "B:9201:1843", "Castêlo da Maia", "9201", "0", "p9201", "p9201"],
-    ["ln:9201", "B", "B:9201:1908", "Castêlo da Maia", "9201", "0", "p9201", "p9201"],
-    ["ln:9202", "B", "B:9202:1835", "Castêlo da Maia", "9202", "0", "p9202", "p9202"],
-    ["ln:9203", "B", "B:9203:1831", "Castêlo da Maia", "9203", "0", "p9203", "p9203"],
-    ["ln:9204", "B", "B:9204:1844", "Castêlo da Maia", "9204", "0", "p9204", "p9204"],
-    ["ln:9205", "B", "B:9205:1833", "Castêlo da Maia", "9205", "0", "p9205", "p9205"],
+    ["ln:9101", "W", "W:9101:0800", "Cruzeiro do Mar", "9101", "0", "p9101", "p9101"],
+    ["ln:9101", "W", "W:9101:0830", "Cruzeiro do Mar", "9101", "0", "p9101", "p9101"],
+    ["ln:9101", "W", "W:9101:2300", "Cruzeiro do Mar", "9101", "0", "p9101", "p9101"],
+    ["ln:9102", "W", "W:9102:0845", "Alvora", "9102", "0", "p9102", "p9102"],
+    ["ln:9102", "W", "W:9102:0915", "Alvora", "9102", "0", "p9102", "p9102"],
+    ["ln:9103", "W", "W:9103:0910", "Castêlo de Alvora", "9103", "0", "p9103", "p9103"],
+    ["ln:9103", "W", "W:9103:0940", "Castêlo de Alvora", "9103", "0", "p9103", "p9103"],
+    ["ln:9104", "W", "W:9104:0750", "Castêlo de Alvora", "9104", "0", "p9104", "p9104"],
+    ["ln:9201", "B", "B:9201:1843", "Castêlo de Alvora", "9201", "0", "p9201", "p9201"],
+    ["ln:9201", "B", "B:9201:1908", "Castêlo de Alvora", "9201", "0", "p9201", "p9201"],
+    ["ln:9202", "B", "B:9202:1835", "Castêlo de Alvora", "9202", "0", "p9202", "p9202"],
+    ["ln:9203", "B", "B:9203:1831", "Castêlo de Alvora", "9203", "0", "p9203", "p9203"],
+    ["ln:9204", "B", "B:9204:1844", "Castêlo de Alvora", "9204", "0", "p9204", "p9204"],
+    ["ln:9205", "B", "B:9205:1833", "Castêlo de Alvora", "9205", "0", "p9205", "p9205"],
   ]),
   "stop_times.txt": csv([
     ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence", "shape_dist_traveled"],
-    ...stopTimes("W:9101:0800", [["08:00", "prg:mat:111"], ["08:10", "prg:mat:200"], ["08:40", "prg:mat:229"]]),
-    ...stopTimes("W:9101:0830", [["08:30", "prg:mat:111"], ["08:40", "prg:mat:200"], ["09:10", "prg:mat:229"]]),
-    ...stopTimes("W:9101:2300", [["23:00", "prg:mat:111"], ["23:10", "prg:mat:200"], ["23:40", "prg:mat:229"]]),
-    ...stopTimes("W:9102:0845", [["08:45", "prg:mat:229"], ["09:00", "prg:mat:857"], ["09:20", "prg:mai:552"]]),
-    ...stopTimes("W:9102:0915", [["09:15", "prg:mat:229"], ["09:30", "prg:mat:857"], ["09:50", "prg:mai:552"]]),
-    ...stopTimes("W:9103:0910", [["09:10", "prg:mat:864"], ["09:40", "prg:mai:518"]]),
-    ...stopTimes("W:9103:0940", [["09:40", "prg:mat:864"], ["10:10", "prg:mai:518"]]),
-    ...stopTimes("W:9104:0750", [["07:50", "prg:mat:111"], ["08:30", "prg:mat:200"], ["10:30", "prg:mai:518"]]),
-    ...stopTimes("B:9201:1843", [["18:41", "prg:mat:507"], ["18:43", "prg:mat:111"], ["18:46", "prg:mat:200"], ["18:50", "prg:mai:518"]]),
-    ...stopTimes("B:9201:1908", [["19:08", "prg:mat:111"], ["19:15", "prg:mai:518"]]),
-    ...stopTimes("B:9202:1835", [["18:33", "prg:mat:507"], ["18:35", "prg:mat:111"], ["18:40", "prg:mat:200"], ["18:58", "prg:mai:518"]]),
-    ...stopTimes("B:9203:1831", [["18:31", "prg:mat:111"], ["19:30", "prg:mai:518"]]),
-    ...stopTimes("B:9204:1844", [["18:44", "prg:mat:200"], ["18:52", "prg:mai:518"]]),
-    ...stopTimes("B:9205:1833", [["18:33", "prg:mat:111"], ["18:59", "prg:mai:518"]]),
+    ...stopTimes("W:9101:0800", [["08:00", "prg:mar:10"], ["08:10", "prg:mar:20"], ["08:40", "prg:mar:30"]]),
+    ...stopTimes("W:9101:0830", [["08:30", "prg:mar:10"], ["08:40", "prg:mar:20"], ["09:10", "prg:mar:30"]]),
+    ...stopTimes("W:9101:2300", [["23:00", "prg:mar:10"], ["23:10", "prg:mar:20"], ["23:40", "prg:mar:30"]]),
+    ...stopTimes("W:9102:0845", [["08:45", "prg:mar:30"], ["09:00", "prg:mar:40"], ["09:20", "prg:alv:1"]]),
+    ...stopTimes("W:9102:0915", [["09:15", "prg:mar:30"], ["09:30", "prg:mar:40"], ["09:50", "prg:alv:1"]]),
+    ...stopTimes("W:9103:0910", [["09:10", "prg:mar:41"], ["09:40", "prg:alv:2"]]),
+    ...stopTimes("W:9103:0940", [["09:40", "prg:mar:41"], ["10:10", "prg:alv:2"]]),
+    ...stopTimes("W:9104:0750", [["07:50", "prg:mar:10"], ["08:30", "prg:mar:20"], ["10:30", "prg:alv:2"]]),
+    ...stopTimes("B:9201:1843", [["18:41", "prg:mar:11"], ["18:43", "prg:mar:10"], ["18:46", "prg:mar:20"], ["18:50", "prg:alv:2"]]),
+    ...stopTimes("B:9201:1908", [["19:08", "prg:mar:10"], ["19:15", "prg:alv:2"]]),
+    ...stopTimes("B:9202:1835", [["18:33", "prg:mar:11"], ["18:35", "prg:mar:10"], ["18:40", "prg:mar:20"], ["18:58", "prg:alv:2"]]),
+    ...stopTimes("B:9203:1831", [["18:31", "prg:mar:10"], ["19:30", "prg:alv:2"]]),
+    ...stopTimes("B:9204:1844", [["18:44", "prg:mar:20"], ["18:52", "prg:alv:2"]]),
+    ...stopTimes("B:9205:1833", [["18:33", "prg:mar:10"], ["18:59", "prg:alv:2"]]),
   ]),
 };
 
 export const PLANS: HubPlan[] = [
-  plan("6SZUY", "KJTOU", "UT1", 20261201, 20261231, true),
-  plan("FR6KW", "1H6XC", "UT2", 20261111, 20261231, true),
-  plan("OLD01", "KJTOU", "UT1", 20260724, 20261130, false), // inactive: never loaded
+  plan("PLAN1", "KONE1", "UT1", 20261201, 20261231, true),
+  plan("PLAN2", "2TWO2", "UT2", 20261111, 20261231, true),
+  plan("OLD01", "KONE1", "UT1", 20260724, 20261130, false), // inactive: never loaded
 ];
 
 /** Only the planner test plan (UT3), so the other lots have no timetable. */
-export const PLANNER_PLANS: HubPlan[] = [plan("PLANR", "OP1VZ", "UT3", 20261201, 20261231, true)];
+export const PLANNER_PLANS: HubPlan[] = [plan("PLANR", "OTRE3", "UT3", 20261201, 20261231, true)];
 
 function plan(id: string, agency: string, code: string, from: number, until: number, active: boolean): HubPlan {
   return {
@@ -187,13 +184,13 @@ export const eta = (trip: string, stop: string, seq: number, hhmm: string, vehic
 
 /** Live ETAs at NOW. */
 export const ETAS: HubEta[] = [
-  // 5001 07:55 is 3 min late at Cruz de Pau (hub stop 281263, seq 3).
-  eta("[6SZUY][KJTOU]A-U:5001:0:1:0755", "281263", 3, "08:33", "1-205"),
-  eta("[6SZUY][KJTOU]A-U:5001:0:1:0755", "556843", 4, "08:53", "1-205"),
-  // A UT2 trip whose ETA names UT1's record (106736) of the shared Maia (Igreja) pole: must still match.
-  eta("[FR6KW][1H6XC]4200:7001:0:2:0800", "106736", 2, "08:15", "13613"),
+  // 1001 07:55 is 3 min late at Cruzeiro do Mar (hub stop 100030, seq 3).
+  eta("[PLAN1][KONE1]WK:1001:0:1:0755", "100030", 3, "08:33", "1-205"),
+  eta("[PLAN1][KONE1]WK:1001:0:1:0755", "100060", 4, "08:53", "1-205"),
+  // A UT2 trip whose ETA names UT1's record (100001) of the shared Alvora (Igreja) pole: must still match.
+  eta("[PLAN2][2TWO2]4200:2001:0:2:0800", "100001", 2, "08:15", "13613"),
   // A trip the timetable doesn't have: reported as unmatched, never merged.
-  eta("[6SZUY][KJTOU]A-U:9999:0:1:0800", "281263", 5, "08:20", "1-999"),
+  eta("[PLAN1][KONE1]WK:9999:0:1:0800", "100030", 5, "08:20", "1-999"),
 ];
 
 const pos = (vehicle: string, agency: string, trip: string, route: string, stop: string, ageS: number, speed: number | null = 30): HubVehiclePosition => ({
@@ -217,25 +214,25 @@ const pos = (vehicle: string, agency: string, trip: string, route: string, stop:
 
 /** Live positions at NOW. */
 export const POSITIONS: HubVehiclePosition[] = [
-  pos("[KJTOU]1-205", "KJTOU", "[6SZUY][KJTOU]A-U:5001:0:1:0755", "5001", "prg:mat:200", 20),
-  // prg:mai:518 is a known pole, but UT2 has no hub record of it: pole yes, hubStopId null.
-  pos("[1H6XC]13613", "1H6XC", "[FR6KW][1H6XC]4200:7001:0:2:0800", "7001", "prg:mai:518", 5),
-  // Same fleet number as UT1's 1-205, and a second vehicle on the same 7001 trip.
-  pos("[1H6XC]1-205", "1H6XC", "[FR6KW][1H6XC]4200:7001:0:2:0800", "7001", "prg:mai:518", 8, null),
+  pos("[KONE1]1-205", "KONE1", "[PLAN1][KONE1]WK:1001:0:1:0755", "1001", "prg:mar:20", 20),
+  // prg:alv:2 is a known pole, but UT2 has no hub record of it: pole yes, hubStopId null.
+  pos("[2TWO2]13613", "2TWO2", "[PLAN2][2TWO2]4200:2001:0:2:0800", "2001", "prg:alv:2", 5),
+  // Same fleet number as UT1's 1-205, and a second vehicle on the same 2001 trip.
+  pos("[2TWO2]1-205", "2TWO2", "[PLAN2][2TWO2]4200:2001:0:2:0800", "2001", "prg:alv:2", 8, null),
   // A trip the timetable does not have, at a pole the hub does not know.
-  pos("[KJTOU]1-999", "KJTOU", "[6SZUY][KJTOU]A-U:9999:0:1:0800", "5001", "prg:xxx:1", 40),
+  pos("[KONE1]1-999", "KONE1", "[PLAN1][KONE1]WK:9999:0:1:0800", "1001", "prg:xxx:1", 40),
 ];
 
 const HTML_404 = "<!DOCTYPE html><html><head><title>GO | 404 Not Found</title></head></html>";
 
-const ROUTES: Record<string, string> = {
-  "/53JAZ/agencies": "agencies.json",
-  "/53JAZ/network/stops": "stops.json",
-  "/53JAZ/network/lines": "lines.json",
+const NETWORK: Record<string, unknown> = {
+  "/53JAZ/agencies": AGENCIES,
+  "/53JAZ/network/stops": STOPS,
+  "/53JAZ/network/lines": LINES,
 };
 
 /**
- * A HubClient whose fetch serves recorded fixtures and the synthetic plans; unknown paths get the hub's HTML 404.
+ * A HubClient whose fetch serves the made-up network and plans; unknown paths get the hub's HTML 404.
  * `extra` answers a path with its value, or with what a function returns for the request URL.
  */
 export function fixtureHub(extra: Record<string, unknown> = {}): { hub: HubClient; calls: string[] } {
@@ -258,31 +255,22 @@ export function fixtureHub(extra: Record<string, unknown> = {}): { hub: HubClien
     if (path === "/53JAZ/plans") return json(PLANS);
     if (path === "/53JAZ/eta") return json(ETAS);
     if (path === "/53JAZ/vehicles/positions") return json(POSITIONS);
-    const file = ROUTES[path];
-    if (!file) return new Response(HTML_404, { status: 404, headers: { "content-type": "text/html" } });
-    return new Response(readFileSync(new URL(`./fixtures/${file}`, import.meta.url)), { headers: { "content-type": "application/json" } });
+    const records = NETWORK[path];
+    if (!records) return new Response(HTML_404, { status: 404, headers: { "content-type": "text/html" } });
+    return json(records);
   }) as typeof fetch;
   return { hub: new HubClient({ fetchImpl }), calls };
 }
 
-/**
- * Espinho to Casa da Música, recorded 2026-12-22 (see the fixture's _comment): the UT4 (9511) and UT5 (2031, 2046) plan
- * excerpts, those poles' and lines' hub records next to the base fixtures.
- */
-export function espinhoHub(edit: (files: Record<string, Record<string, string>>) => void = () => {}): ReturnType<typeof fixtureHub> {
-  const rec = fixture<{
-    plans: HubPlan[];
-    planFiles: Record<string, Record<string, string>>;
-    stops: unknown[];
-    lines: unknown[];
-  }>("espinho-casa-da-musica.json");
-  const files = structuredClone(rec.planFiles);
+/** The hub with the DETOUR's two lots (see network-data.ts) on top of the base network. `edit` changes their plan files. */
+export function detourHub(edit: (files: typeof DETOUR.planFiles) => void = () => {}): ReturnType<typeof fixtureHub> {
+  const files = structuredClone(DETOUR.planFiles);
   edit(files);
   Object.assign(PLAN_FILES, files);
   return fixtureHub({
-    "/53JAZ/plans": rec.plans,
+    "/53JAZ/plans": DETOUR.plans,
     "/53JAZ/eta": [],
-    "/53JAZ/network/stops": [...data<unknown[]>("stops.json"), ...rec.stops],
-    "/53JAZ/network/lines": [...data<unknown[]>("lines.json"), ...rec.lines],
+    "/53JAZ/network/stops": [...STOPS, ...DETOUR.stops],
+    "/53JAZ/network/lines": [...LINES, ...DETOUR.lines],
   });
 }

@@ -14,7 +14,7 @@ agent ──MCP/stdio──▶ packages/mcp ──HTTP──▶ packages/api ─
 
 - `packages/api` holds all the logic: hub client, in-memory caches (stops and lines 1 h, patterns 1 h per ID, ETA and positions about 3 s), search indexes, and the merge of schedule with realtime data.
 - `packages/mcp`: each tool makes one HTTP call to the API.
-- Stack: Node 22, pnpm workspace, TypeScript, Hono, zod, vitest with recorded hub fixtures.
+- Stack: Node 22, pnpm workspace, TypeScript, Hono, zod, vitest on a made-up network in the hub's format (no hub data is kept in the repo).
 
 ## Operations (MCP tools)
 

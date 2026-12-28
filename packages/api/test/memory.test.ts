@@ -5,11 +5,12 @@ import { buildTimetable, type GtfsFiles, GtfsStore, type PlanRef, TimetableBuild
 import { buildNetworkIndex } from "../src/services/network-index.js";
 import { PlannerService } from "../src/services/planner.js";
 import type { EtaStore } from "../src/services/realtime.js";
-import { data, fixtureHub, PLAN_FILES } from "./helpers.js";
+import { fixtureHub, PLAN_FILES } from "./helpers.js";
+import { AGENCIES, LINES, STOPS } from "./network-data.js";
 
-const REF_A: PlanRef = { planId: "6SZUY", agencyId: "KJTOU", lot: "UT1", activeFrom: 20261201, activeUntil: 20261231 };
-const REF_B: PlanRef = { planId: "PLANR", agencyId: "OP1VZ", lot: "UT3", activeFrom: 20261201, activeUntil: 20261231 };
-const FILES_A = PLAN_FILES["6SZUY"] as GtfsFiles;
+const REF_A: PlanRef = { planId: "PLAN1", agencyId: "KONE1", lot: "UT1", activeFrom: 20261201, activeUntil: 20261231 };
+const REF_B: PlanRef = { planId: "PLANR", agencyId: "OTRE3", lot: "UT3", activeFrom: 20261201, activeUntil: 20261231 };
+const FILES_A = PLAN_FILES["PLAN1"] as GtfsFiles;
 const FILES_B = PLAN_FILES.PLANR as GtfsFiles;
 
 describe("TimetableBuilder", () => {
@@ -54,7 +55,7 @@ describe("GtfsStore", () => {
         inFlight--;
       }
     };
-    const index = buildNetworkIndex(data("agencies.json"), data("stops.json"), data("lines.json"));
+    const index = buildNetworkIndex(AGENCIES, STOPS, LINES);
     const t = await new GtfsStore(hub, async () => index.lotByAgency).get();
     expect(downloads).toBe(2); // the two active plans; the inactive one is never fetched
     expect(maxInFlight).toBe(1);
@@ -69,7 +70,7 @@ function gc(): void {
 }
 
 describe("PlannerService routing networks", () => {
-  const index = buildNetworkIndex(data("agencies.json"), data("stops.json"), data("lines.json"));
+  const index = buildNetworkIndex(AGENCIES, STOPS, LINES);
   const planner = new PlannerService({} as never, {} as never, {} as never as EtaStore);
   const networkFor = (t: unknown, date: string) =>
     (planner as unknown as { networkFor(t: unknown, i: unknown, d: string): object }).networkFor(t, index, date);

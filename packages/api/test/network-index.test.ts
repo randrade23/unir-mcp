@@ -1,12 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { HubAgency, HubLine, HubStop } from "../src/hub/types.js";
+import type { HubLine, HubStop } from "../src/hub/types.js";
 import { AppError } from "../src/lib/errors.js";
 import { buildNetworkIndex, resolveLineId, resolveStopId, stopForAgencyLegacy } from "../src/services/network-index.js";
-import { data } from "./helpers.js";
-
-const agencies = data<HubAgency[]>("agencies.json");
-const stops = data<HubStop[]>("stops.json");
-const lines = data<HubLine[]>("lines.json");
+import { AGENCIES as agencies, LINES as lines, STOPS as stops } from "./network-data.js";
 
 function hubStop(id: string, agency: string, legacy: string, extra: Partial<HubStop> = {}): HubStop {
   return {
@@ -21,7 +17,7 @@ function hubStop(id: string, agency: string, legacy: string, extra: Partial<HubS
     route_ids: [],
     pattern_ids: [],
     lifecycle_status: "active",
-    municipality_name: "Maia",
+    municipality_name: "Alvora",
     ...extra,
   };
 }
@@ -35,30 +31,30 @@ const errCode = (fn: () => unknown) => {
   return "no error";
 };
 
-describe("buildNetworkIndex (recorded hub data)", () => {
+describe("buildNetworkIndex (a consistent network)", () => {
   const index = buildNetworkIndex(agencies, stops, lines);
 
   it("groups the per-lot hub stops of one pole under its prg code", () => {
-    const s = index.stopById.get("prg:mai:552")!;
-    expect(s.name).toBe("Maia (Igreja)");
+    const s = index.stopById.get("prg:alv:1")!;
+    expect(s.name).toBe("Alvora (Igreja)");
     expect(s.lots).toEqual([
-      { hubStopId: "106736", agencyId: "KJTOU", lot: "UT1" },
-      { hubStopId: "146334", agencyId: "1H6XC", lot: "UT2" },
+      { hubStopId: "100001", agencyId: "KONE1", lot: "UT1" },
+      { hubStopId: "200001", agencyId: "2TWO2", lot: "UT2" },
     ]);
     // Lines of both lots, sorted numerically.
-    expect(s.lines).toEqual(["6001", "6003", "6012", "6305", "6313", "7001"]);
-    expect(index.hubStopToStop.get("106736")).toBe("prg:mai:552");
-    expect(index.hubStopToStop.get("146334")).toBe("prg:mai:552");
+    expect(s.lines).toEqual(["1003", "1012", "1020", "1101", "1110", "2001"]);
+    expect(index.hubStopToStop.get("100001")).toBe("prg:alv:1");
+    expect(index.hubStopToStop.get("200001")).toBe("prg:alv:1");
   });
 
   it("maps (agency, legacy) exactly, and a legacy id alone not at all", () => {
-    expect(index.agencyLegacyToHubStop.get("KJTOU|prg:mai:552")).toBe("106736");
-    expect(index.agencyLegacyToHubStop.get("1H6XC|prg:mai:552")).toBe("146334");
-    expect(stopForAgencyLegacy(index, "1H6XC", "prg:mai:552")?.id).toBe("prg:mai:552");
-    expect(stopForAgencyLegacy(index, "OP1VZ", "prg:mai:552")).toBeUndefined();
+    expect(index.agencyLegacyToHubStop.get("KONE1|prg:alv:1")).toBe("100001");
+    expect(index.agencyLegacyToHubStop.get("2TWO2|prg:alv:1")).toBe("200001");
+    expect(stopForAgencyLegacy(index, "2TWO2", "prg:alv:1")?.id).toBe("prg:alv:1");
+    expect(stopForAgencyLegacy(index, "OTRE3", "prg:alv:1")).toBeUndefined();
   });
 
-  it("has no warnings on real data", () => {
+  it("has no warnings", () => {
     expect(index.warnings).toEqual([]);
   });
 
@@ -69,36 +65,36 @@ describe("buildNetworkIndex (recorded hub data)", () => {
   });
 
   it("resolves stop ids exactly and rejects names", () => {
-    expect(resolveStopId(index, "prg:mai:552").id).toBe("prg:mai:552");
-    expect(resolveStopId(index, " PRG:MAI:552 ").id).toBe("prg:mai:552");
-    expect(resolveStopId(index, "146334").id).toBe("prg:mai:552");
-    expect(errCode(() => resolveStopId(index, "Maia (Igreja)"))).toBe("400 INVALID_STOP_ID");
+    expect(resolveStopId(index, "prg:alv:1").id).toBe("prg:alv:1");
+    expect(resolveStopId(index, " PRG:ALV:1 ").id).toBe("prg:alv:1");
+    expect(resolveStopId(index, "200001").id).toBe("prg:alv:1");
+    expect(errCode(() => resolveStopId(index, "Alvora (Igreja)"))).toBe("400 INVALID_STOP_ID");
     expect(errCode(() => resolveStopId(index, "prg:mai:999999"))).toBe("404 STOP_NOT_FOUND");
     expect(errCode(() => resolveStopId(index, "999999999"))).toBe("404 STOP_NOT_FOUND");
   });
 
   it("resolves lines by number or hub id", () => {
-    expect(resolveLineId(index, "5001").hubLineId).toBe("[KJTOU]5001");
-    expect(resolveLineId(index, "[KJTOU]5001").id).toBe("5001");
-    expect(resolveLineId(index, "5001").lot).toBe("UT1");
+    expect(resolveLineId(index, "1001").hubLineId).toBe("[KONE1]1001");
+    expect(resolveLineId(index, "[KONE1]1001").id).toBe("1001");
+    expect(resolveLineId(index, "1001").lot).toBe("UT1");
     expect(errCode(() => resolveLineId(index, "9999"))).toBe("404 LINE_NOT_FOUND");
   });
 });
 
 describe("buildNetworkIndex (collisions are dropped, never guessed)", () => {
   it("drops an (agency, legacy) pair claimed by two hub stops", () => {
-    const idx = buildNetworkIndex(agencies, [hubStop("1", "KJTOU", "prg:mai:1"), hubStop("2", "KJTOU", "prg:mai:1")], []);
-    expect(idx.agencyLegacyToHubStop.has("KJTOU|prg:mai:1")).toBe(false);
-    expect(idx.warnings.join()).toMatch(/KJTOU\|prg:mai:1 maps to hub stops 1, 2/);
+    const idx = buildNetworkIndex(agencies, [hubStop("1", "KONE1", "prg:mai:1"), hubStop("2", "KONE1", "prg:mai:1")], []);
+    expect(idx.agencyLegacyToHubStop.has("KONE1|prg:mai:1")).toBe(false);
+    expect(idx.warnings.join()).toMatch(/KONE1\|prg:mai:1 maps to hub stops 1, 2/);
     // The pole itself still exists; both hub ids resolve to it.
     expect(idx.hubStopToStop.get("2")).toBe("prg:mai:1");
   });
 
   it("skips a hub stop whose flags name two poles", () => {
-    const bad = hubStop("3", "KJTOU", "prg:mai:1", {
+    const bad = hubStop("3", "KONE1", "prg:mai:1", {
       flags: [
-        { agency_id: "KJTOU", stop_id: "prg:mai:1" },
-        { agency_id: "1H6XC", stop_id: "prg:mai:2" },
+        { agency_id: "KONE1", stop_id: "prg:mai:1" },
+        { agency_id: "2TWO2", stop_id: "prg:mai:2" },
       ],
     });
     const idx = buildNetworkIndex(agencies, [bad], []);
@@ -109,7 +105,7 @@ describe("buildNetworkIndex (collisions are dropped, never guessed)", () => {
   it("uses the lowest hub id for display when siblings disagree, and says so", () => {
     const idx = buildNetworkIndex(
       agencies,
-      [hubStop("20", "1H6XC", "prg:mai:1", { name: "B" }), hubStop("100", "KJTOU", "prg:mai:1", { name: "A" })],
+      [hubStop("20", "2TWO2", "prg:mai:1", { name: "B" }), hubStop("100", "KONE1", "prg:mai:1", { name: "A" })],
       [],
     );
     expect(idx.stopById.get("prg:mai:1")!.name).toBe("B"); // "20" < "100" numerically
@@ -127,8 +123,8 @@ describe("buildNetworkIndex (collisions are dropped, never guessed)", () => {
       pattern_ids: [],
       route_ids: [],
     });
-    const idx = buildNetworkIndex(agencies, [], [l("[KJTOU]1", "KJTOU"), l("[1H6XC]1", "1H6XC")]);
+    const idx = buildNetworkIndex(agencies, [], [l("[KONE1]1", "KONE1"), l("[2TWO2]1", "2TWO2")]);
     expect(errCode(() => resolveLineId(idx, "1"))).toBe("409 LINE_AMBIGUOUS");
-    expect(resolveLineId(idx, "[1H6XC]1").agencyId).toBe("1H6XC");
+    expect(resolveLineId(idx, "[2TWO2]1").agencyId).toBe("2TWO2");
   });
 });
