@@ -25,7 +25,7 @@ services:
       UNIR_API_URL: http://api:8788
       # MCP_HTTP_TOKEN: change-me   # optional: require "Authorization: Bearer ..." on /mcp
     ports:
-      - "8798:8798"
+      - "127.0.0.1:8798:8798"
     depends_on:
       api:
         condition: service_healthy
