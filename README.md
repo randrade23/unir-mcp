@@ -96,7 +96,9 @@ All the tools only read data.
 
 ## Data sources
 
-All the data comes from the public [TML Mobilidade hub](https://github.com/tmlmobilidade/go), which carries UNIR's stops, lines, timetables, live arrival times and bus positions. We haven't found a stated licence for this data. The hub can change at any time.
+All the data comes from the public [TML Mobilidade hub](https://github.com/tmlmobilidade/go), which carries UNIR's stops, lines, timetables, live arrival times and bus positions. The hub can change at any time.
+
+**EU open data rules.** [Regulation (EU) 2017/1926](https://eur-lex.europa.eu/eli/reg_del/2017/1926/oj/eng), [updated in 2024](https://eur-lex.europa.eu/eli/reg_del/2024/490/oj/eng), requires transport operators to share timetables and fares, and in stages live delays and cancellations, for others to reuse. Licence terms may restrict that reuse as little as possible. In Portugal, this data is shared through the [National Access Point](https://nap-portugal.imt-ip.pt/nap/home). UNIR's data comes from the TML hub, which doesn't state a licence.
 
 ## Licence
 
