@@ -8,7 +8,7 @@ const DATE_DESC = 'Service date: "YYYY-MM-DD", "today" or "tomorrow" (Portugal t
 const LINE_DESC = 'Line number, e.g. "5001" (unique across UNIR lots), or the hub line id, e.g. "[KJTOU]5001".';
 const STOP_DESC = 'Stop id from find_stops: the pole code, e.g. "prg:mai:552" (a hub stop id like "106736" also works). Not a name.';
 const TIME_DESC = 'Only from this time on, "HH:mm". Defaults to now when the date is today, else 00:00.';
-const NOTICES_DESC = "notices: announcements such as a strike or a closure: tell the user; the buses listed may not run.";
+const NOTICES_DESC = "notices: announcements such as a strike or a closure: tell the user; the buses listed may not run. textEn: the text in English, when there is one.";
 
 function ok(data: unknown): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(data) }] };

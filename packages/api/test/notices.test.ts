@@ -9,14 +9,14 @@ vi.mock("../src/services/notices-data.js", () => {
   const base = { sourceUrl: "https://example.org/n", publishedAt: "2026-12-01" };
   return {
     NOTICES: [
-      { ...base, id: "today", text: "Greve hoje.", period: { from: "2026-12-07T06:00", until: "2026-12-07T10:00" } },
-      { ...base, id: "later", text: "Obras.", period: { from: "2026-12-09T00:00", until: "2026-12-10T00:00" } },
+      { ...base, id: "today", text: "Greve hoje.", textEn: "Strike today.", period: { from: "2026-12-07T06:00", until: "2026-12-07T10:00" } },
+      { ...base, id: "later", text: "Obras.", textEn: "Works.", period: { from: "2026-12-09T00:00", until: "2026-12-10T00:00" } },
     ],
   };
 });
 
-const REF = { text: "Greve hoje.", sourceUrl: "https://example.org/n", publishedAt: "2026-12-01" };
-const LATER = { ...REF, text: "Obras." };
+const REF = { text: "Greve hoje.", textEn: "Strike today.", sourceUrl: "https://example.org/n", publishedAt: "2026-12-01" };
+const LATER = { ...REF, text: "Obras.", textEn: "Works." };
 
 function setup(now = NOW) {
   const app = createApp({ hub: fixtureHub({ "/53JAZ/alerts": [] }).hub, now: () => now });
@@ -66,6 +66,9 @@ it("refuses mistakes, unknown keys included", () => {
     { publishedAt: "2026-02-30" },
     { text: " " },
     { text: "x".repeat(201) },
+    { textEn: undefined },
+    { textEn: " " },
+    { textEn: "x".repeat(201) },
     { period: undefined },
     { period: { ...good.period, until: good.period.from } },
     { period: { ...good.period, from: "2026-12-31" } },
