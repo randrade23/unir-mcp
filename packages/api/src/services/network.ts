@@ -1,11 +1,15 @@
 import { type HubClient } from "../hub/client.js";
 import type { HubAgency, HubLine, HubStop } from "../hub/types.js";
 import { Cached } from "../lib/cache.js";
+import { lisbonNow } from "../lib/time.js";
 import { badRequest, notFound } from "../lib/errors.js";
 import { haversineMeters } from "../lib/geo.js";
 import { cmp, cmpLineNumber, normalize, scoreText } from "../lib/text.js";
 import { buildNetworkIndex, type Line, type NetworkIndex, type Stop } from "./network-index.js";
 import { middle, resolvePlace } from "./places.js";
+import { hasEnded } from "./ended-lines.js";
+import type { Timetable } from "./gtfs.js";
+import { networkOfPlans } from "./plan-network.js";
 
 const NETWORK_TTL_MS = 60 * 60 * 1000;
 export interface StopHit extends Stop {
@@ -40,8 +44,23 @@ export interface LineSearch {
 export class NetworkService {
   private readonly index: Cached<NetworkIndex>;
 
-  constructor(private readonly hub: HubClient) {
-    this.index = new Cached(() => this.loadIndex(), NETWORK_TTL_MS);
+  private readonly agencies: Cached<HubAgency[]>;
+  /** The last index built from the hub's own lists. */
+  private last?: NetworkIndex;
+
+  /** `timetable`: where stops and lines come from when the hub's lists are empty and none was seen before. */
+  constructor(
+    private readonly hub: HubClient,
+    private readonly timetable?: () => Promise<Timetable>,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.agencies = new Cached(() => this.hub.org<HubAgency[]>("/agencies"), NETWORK_TTL_MS, now);
+    this.index = new Cached(() => this.loadIndex(), NETWORK_TTL_MS, now);
+  }
+
+  /** agency id -> lot code. Apart from the index, which may itself need the timetable. */
+  async lotByAgency(): Promise<Map<string, string>> {
+    return new Map((await this.agencies.get()).map((a) => [a._id, a.code]));
   }
 
   get(): Promise<NetworkIndex> {
@@ -49,13 +68,23 @@ export class NetworkService {
   }
 
   private async loadIndex(): Promise<NetworkIndex> {
-    const [agencies, stops, lines] = await Promise.all([
-      this.hub.org<HubAgency[]>("/agencies"),
+    let [agencies, stops, lines] = await Promise.all([
+      this.agencies.get(),
       this.hub.org<HubStop[]>("/network/stops"),
       this.hub.org<HubLine[]>("/network/lines"),
     ]);
-    const index = buildNetworkIndex(agencies, stops, lines);
-    for (const w of index.warnings) console.warn(`[network] ${w}`);
+    // The hub answers 200 with empty lists on a day no plan covers. That is not a network: keep the last one.
+    const empty = !stops.length || !lines.length;
+    if (empty) {
+      console.warn("[network] the hub's stop or line list is empty");
+      if (this.last) return (this.last = withoutEnded(this.last, lisbonNow(this.now()).date));
+      if (this.timetable) ({ stops, lines } = networkOfPlans(await this.timetable()));
+    }
+    const today = lisbonNow(this.now()).date;
+    const built = buildNetworkIndex(agencies, stops, lines);
+    for (const w of built.warnings) console.warn(`[network] ${w}`);
+    const index = withoutEnded(built, today);
+    if (!empty) this.last = index;
     return index;
   }
 
@@ -133,6 +162,22 @@ export class NetworkService {
       .sort((a, b) => b.score - a.score || cmpLineNumber(a.l.id, b.l.id) || cmp(a.l.hubLineId, b.l.hubLineId));
     return { lines: ranked.slice(0, limit).map((x) => x.l), truncated: ranked.length > limit };
   }
+}
+
+/** The index without the lines that no longer run on `today`; the same one when there are none. */
+function withoutEnded(index: NetworkIndex, today: string): NetworkIndex {
+  const ended = (l: Line) => hasEnded(l.id, today);
+  if (!index.lines.some(ended)) return index;
+  const stops = index.stops.map((s) => (s.lines.some((l) => hasEnded(l, today)) ? { ...s, lines: s.lines.filter((l) => !hasEnded(l, today)) } : s));
+  const keep = (m: Map<string, Line>) => new Map([...m].filter(([, l]) => !ended(l)));
+  return {
+    ...index,
+    stops,
+    stopById: new Map(stops.map((s) => [s.id, s])),
+    lines: index.lines.filter((l) => !ended(l)),
+    lineByNumber: keep(index.lineByNumber),
+    lineByHubId: keep(index.lineByHubId),
+  };
 }
 
 function nearPlace(text: string, index: NetworkIndex): Place {

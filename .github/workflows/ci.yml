@@ -68,6 +68,24 @@ jobs:
           curl -fsS http://localhost:8798/healthz
           node scripts/smoke.mjs http://localhost:8798/mcp
 
+      # Never fails the build: the hub's data is not ours. Read it after a change to how the hub is read.
+      - name: What the built API answers from the live hub
+        continue-on-error: true
+        run: |
+          docker exec api /nodejs/bin/node -e '
+            const get = async (p) => { const r = await fetch("http://127.0.0.1:8788" + p); const b = await r.json(); return r.ok ? b : Promise.reject(new Error(p + " " + JSON.stringify(b.error))); };
+            (async () => {
+              const { stops } = await get("/stops?query=igreja&municipality=Maia&limit=3");
+              console.log("stops", JSON.stringify(stops));
+              const b = await get("/stops/" + encodeURIComponent(stops[0].id) + "/departures?limit=3");
+              console.log("timetable", JSON.stringify(b.timetable), "departures", b.departures.map((d) => [d.line, d.headsign, d.scheduled, d.estimated].join(" ")));
+              const plan = await get("/plan?from=41.2356,-8.6199&to=41.1784,-8.5980&limit=1");
+              console.log("plan", plan.itineraries.length, JSON.stringify(plan.timetable));
+              for (const l of ["6305", "6313"]) console.log(l, await get("/lines/" + l).then((d) => d.directions.length + " directions", (e) => e.message));
+            })().catch((e) => { console.error(e.message); process.exit(1); });'
+          docker logs api 2>&1 | grep -E "^\[" | cut -c1-200 | sort | uniq -c | head -20 || true
+          docker stats --no-stream api
+
       - name: Container logs
         if: failure()
         run: |

@@ -16,6 +16,7 @@ You can ask things like:
 - Lists the next buses at a stop from every operator that serves it, with live times and delays when they are available.
 - Plans journeys with up to three changes, including walks between nearby stops, and suggests earlier buses as a backup.
 - Searches stops by municipality, so you can find the right "Igreja".
+- Keeps the last timetable for up to 31 days when no new one is published, and marks its times as unconfirmed.
 
 **What it doesn't do**
 

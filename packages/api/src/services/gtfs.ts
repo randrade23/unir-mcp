@@ -4,6 +4,9 @@ import type { HubPlan } from "../hub/types.js";
 import { Cached } from "../lib/cache.js";
 import { badRequest } from "../lib/errors.js";
 import { cmp, cmpLineNumber } from "../lib/text.js";
+import { addDays, lisbonNow } from "../lib/time.js";
+import { hasEnded } from "./ended-lines.js";
+import { STAND_IN_DAYS, standInDay } from "./stand-in.js";
 
 /**
  * Timetables come from each lot's **active plan** GTFS, listed by the hub at `/53JAZ/plans`.
@@ -16,10 +19,16 @@ import { cmp, cmpLineNumber } from "../lib/text.js";
  * Per-lot feeds use bare ids. They are qualified the way the hub does (tmlmobilidade/go, hub/packages/utils/
  * qualified-ids): trips and services `[plan][agency]id`, routes and patterns `[agency]id`. All live ETA trip ids
  * matched (397/397). Stops in per-lot feeds are pole codes ("prg:mai:552"), our canonical stop id.
+ *
+ * When a lot's last plan has ended and the hub lists no other (every lot, on 2027-01-01), that plan stands in for up to
+ * STAND_IN_DAYS, each date as a like day of the plan, and answers say `confirmed: false`. The owner's choice over showing
+ * no times. A new active plan replaces it by itself.
  */
 
-/** The hub publishes new plans rarely; re-read the plan list and feeds every 6 h. */
-const GTFS_TTL_MS = 6 * 60 * 60 * 1000;
+/** The plan list is read every hour, so that a new plan is found soon. */
+const PLANS_TTL_MS = 60 * 60 * 1000;
+/** The plans' files are downloaded again when the list of plans in use changes, and every 6 h. */
+const FILES_TTL_MS = 6 * 60 * 60 * 1000;
 
 export interface PlanRef {
   planId: string;
@@ -28,6 +37,18 @@ export interface PlanRef {
   /** YYYYMMDD, inclusive. */
   activeFrom: number;
   activeUntil: number;
+  /** The last date the plan may stand in for, after its end. */
+  standInUntil?: number;
+}
+
+/** A stop as the plan files describe it. */
+export interface PlanPole {
+  name: string;
+  latitude: number;
+  longitude: number;
+  locality: string | null;
+  parish: string | null;
+  municipality: string | null;
 }
 
 export interface GtfsStopTime {
@@ -76,45 +97,92 @@ export interface Timetable {
   callsByStop: Map<string, GtfsCall[]>;
   /** line number -> trips, sorted by pattern, first time, trip id. */
   tripsByLine: Map<string, GtfsTrip[]>;
+  /** pole id -> what the plan files say of it. */
+  poles: Map<string, PlanPole>;
+  /** "agencyId|line number" -> its route. */
+  routes: Map<string, { name: string; color?: string; textColor?: string }>;
   warnings: string[];
 }
 
-export type GtfsFiles = Partial<Record<"calendar.txt" | "calendar_dates.txt" | "trips.txt" | "stop_times.txt" | "routes.txt", string>>;
+export type GtfsFiles = Partial<Record<"stops.txt" | "calendar.txt" | "calendar_dates.txt" | "trips.txt" | "stop_times.txt" | "routes.txt", string>>;
+
+/**
+ * The plans to read: each lot's active ones or, when it has none, the last one that ended, if that was at most
+ * STAND_IN_DAYS ago. The one that ends last also gets the dates it may stand in for: up to the next plan listed.
+ */
+export function plansInUse(plans: HubPlan[], lots: Map<string, string>, today: number): { plan: HubPlan; ref: PlanRef }[] {
+  const out: { plan: HubPlan; ref: PlanRef }[] = [];
+  for (const [agencyId, lot] of lots) {
+    const own = plans.filter((p) => p.agency_id === agencyId);
+    const latest = (list: HubPlan[]) => [...list].sort((a, b) => b.active_until - a.active_until || b.active_from - a.active_from || cmp(a._id, b._id))[0];
+    let used = own.filter((p) => p.is_active);
+    if (!used.length) {
+      const last = latest(own.filter((p) => p.active_until < today && today <= plusDays(p.active_until, STAND_IN_DAYS)));
+      used = last ? [last] : [];
+    }
+    const last = latest(used);
+    for (const plan of used) {
+      const ref: PlanRef = { planId: plan._id, agencyId, lot, activeFrom: plan.active_from, activeUntil: plan.active_until };
+      if (plan === last) {
+        const next = Math.min(...own.filter((p) => p.active_from > Math.max(plan.active_until, today)).map((p) => p.active_from));
+        ref.standInUntil = Math.min(plusDays(plan.active_until, STAND_IN_DAYS), Number.isFinite(next) ? plusDays(next, -1) : Infinity);
+      }
+      out.push({ plan, ref });
+    }
+  }
+  return out.sort((a, b) => cmp(a.ref.agencyId, b.ref.agencyId) || cmp(a.ref.planId, b.ref.planId));
+}
 
 export class GtfsStore {
   private readonly cache: Cached<Timetable>;
+  private held?: { key: string; at: number; timetable: Timetable };
 
-  constructor(hub: HubClient, lotByAgency: () => Promise<Map<string, string>>) {
-    this.cache = new Cached(async () => {
-      const [plans, lots] = await Promise.all([hub.org<HubPlan[]>("/plans"), lotByAgency()]);
-      const active = plans.filter((p) => p.is_active && lots.has(p.agency_id)).sort((a, b) => cmp(a._id, b._id));
-      // One plan at a time: only one lot's zip and text is alive at once, and the builder keeps parsed trips only.
-      // Sorted as buildTimetable does, so the result does not depend on the order the hub lists plans.
-      const builder = new TimetableBuilder();
-      for (const p of active.sort((a, b) => cmp(a.agency_id, b.agency_id) || cmp(a._id, b._id))) {
-        const ref: PlanRef = {
-          planId: p._id,
-          agencyId: p.agency_id,
-          lot: lots.get(p.agency_id) ?? p.agency_code,
-          activeFrom: p.active_from,
-          activeUntil: p.active_until,
-        };
-        // Pre-signed URLs expire, which is why /plans is read again on every load.
-        builder.add(ref, unzipGtfs(await hub.binaryUrl(p.operation_gtfs_normalized_url)));
-      }
-      const t = builder.finish();
-      for (const w of t.warnings) console.warn(`[gtfs] ${w}`);
-      return t;
-    }, GTFS_TTL_MS);
+  constructor(
+    private readonly hub: HubClient,
+    private readonly lotByAgency: () => Promise<Map<string, string>>,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.cache = new Cached(() => this.load(), PLANS_TTL_MS, now);
   }
 
   get(): Promise<Timetable> {
     return this.cache.get();
   }
+
+  private async load(): Promise<Timetable> {
+    const [plans, lots] = await Promise.all([this.hub.org<HubPlan[]>("/plans"), this.lotByAgency()]);
+    const used = plansInUse(plans, lots, isoToInt(lisbonNow(this.now()).date));
+    const key = JSON.stringify(used.map(({ plan, ref }) => [ref, plan.hash]));
+    const held = this.held;
+    // No plan at all is no reason to forget the one held, which knows itself how long it may stand in.
+    if (held && (!used.length || (held.key === key && this.now() - held.at < FILES_TTL_MS))) return held.timetable;
+    // One plan at a time: only one lot's zip and text is alive at once, and the builder keeps parsed trips only.
+    // Sorted as buildTimetable does, so the result does not depend on the order the hub lists plans.
+    const builder = new TimetableBuilder();
+    let read = 0;
+    let failure: unknown;
+    for (const { plan, ref } of used) {
+      try {
+        // Pre-signed URLs expire, which is why /plans is read again on every load.
+        builder.add(ref, unzipGtfs(await this.hub.binaryUrl(plan.operation_gtfs_normalized_url)));
+        read++;
+      } catch (err) {
+        // The hub may drop the file of a plan that ended: then the other lots still answer. Anything held is better.
+        if (plan.is_active || held) throw err;
+        failure = err;
+        console.warn(`[gtfs] ${ref.lot}: the file of the ended plan ${ref.planId} could not be read`);
+      }
+    }
+    if (failure && !read) throw failure;
+    const timetable = builder.finish();
+    for (const w of timetable.warnings) console.warn(`[gtfs] ${w}`);
+    this.held = { key, at: this.now(), timetable };
+    return timetable;
+  }
 }
 
 export function unzipGtfs(zip: Uint8Array): GtfsFiles {
-  const wanted = new Set(["calendar.txt", "calendar_dates.txt", "trips.txt", "stop_times.txt", "routes.txt"]);
+  const wanted = new Set(["stops.txt", "calendar.txt", "calendar_dates.txt", "trips.txt", "stop_times.txt", "routes.txt"]);
   const files = unzipSync(zip, { filter: (f) => wanted.has(f.name) });
   return Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strFromU8(v)])) as GtfsFiles;
 }
@@ -135,6 +203,8 @@ export class TimetableBuilder {
   private readonly serviceDates = new Map<string, Set<number>>();
   private readonly trips = new Map<string, GtfsTrip>();
   private readonly dropped = new Set<string>();
+  private readonly poles: Timetable["poles"] = new Map();
+  private readonly routes: Timetable["routes"] = new Map();
   /** Each CSV field is a fresh string; a few hundred thousand stop ids and times repeat across ~1M stop times. Keep one copy of each. */
   private readonly interned = new Map<string, string>();
 
@@ -153,7 +223,24 @@ export class TimetableBuilder {
 
     const routeLine = new Map<string, string>();
     forEachRow(files["routes.txt"], (r) => {
-      if (r.route_id) routeLine.set(r.route_id, r.route_short_name ?? "");
+      if (!r.route_id) return;
+      const line = r.route_short_name ?? "";
+      routeLine.set(r.route_id, line);
+      const key = `${ref.agencyId}|${line}`;
+      if (line && !this.routes.has(key)) this.routes.set(key, { name: r.route_long_name ?? "", color: r.route_color || undefined, textColor: r.route_text_color || undefined });
+    });
+    forEachRow(files["stops.txt"], (r) => {
+      const latitude = Number(r.stop_lat);
+      const longitude = Number(r.stop_lon);
+      if (!r.stop_id || !r.stop_name || !latitude || !longitude || this.poles.has(r.stop_id)) return;
+      this.poles.set(this.intern(r.stop_id), {
+        name: r.stop_name,
+        latitude,
+        longitude,
+        locality: r.locality_name || null,
+        parish: r.parish_name || null,
+        municipality: r.municipality_name || null,
+      });
     });
 
     const local = new Map<string, GtfsTrip>();
@@ -185,7 +272,35 @@ export class TimetableBuilder {
       const dist = r.shape_dist_traveled ? Number(r.shape_dist_traveled) : NaN;
       trip.stopTimes.push({ stopId: this.intern(r.stop_id), sequence: Number(r.stop_sequence), seconds, time, distance: Number.isFinite(dist) ? dist : null });
     });
+    this.standIn(ref, local);
     for (const [id, trip] of local) trips.set(id, trip);
+  }
+
+  /** Gives the plan's services the dates after its end, each as a like day of the plan (see stand-in.ts). */
+  private standIn(ref: PlanRef, local: Map<string, GtfsTrip>): void {
+    if (ref.standInUntil === undefined) return;
+    const own = new Set<string>();
+    for (const trip of local.values()) {
+      // A line that ended with the plan keeps its dates in a service of its own, which gets no more.
+      if (hasEnded(trip.line, addDays(intToIso(ref.activeUntil), 1))) {
+        const dates = this.serviceDates.get(trip.serviceId);
+        trip.serviceId = this.intern(`${trip.serviceId}#ended`);
+        if (dates && !this.serviceDates.has(trip.serviceId)) this.serviceDates.set(trip.serviceId, new Set(dates));
+      } else own.add(trip.serviceId);
+    }
+    const byDate = new Map<string, Set<string>>();
+    for (const sid of own) {
+      for (const d of this.serviceDates.get(sid) ?? []) {
+        const date = intToIso(d);
+        byDate.set(date, (byDate.get(date) ?? new Set()).add(sid));
+      }
+    }
+    const none: ReadonlySet<string> = new Set();
+    const until = intToIso(ref.activeUntil);
+    for (let d = addDays(until, 1); d <= intToIso(ref.standInUntil); d = addDays(d, 1)) {
+      const like = standInDay(d, intToIso(ref.activeFrom), until, (x) => byDate.get(x) ?? none);
+      if (like) for (const sid of byDate.get(like)!) this.serviceDates.get(sid)!.add(isoToInt(d));
+    }
   }
 
   finish(): Timetable {
@@ -193,11 +308,11 @@ export class TimetableBuilder {
     const sorted = [...this.refs].sort((a, b) => cmp(a.agencyId, b.agencyId) || cmp(a.planId, b.planId));
     const { serviceDates, trips, dropped } = this;
     this.interned.clear();
-    return assemble(sorted, serviceDates, trips, dropped, warnings);
+    return { ...assemble(sorted, serviceDates, trips, dropped, warnings), poles: this.poles, routes: this.routes };
   }
 }
 
-function assemble(sorted: PlanRef[], serviceDates: Map<string, Set<number>>, trips: Map<string, GtfsTrip>, dropped: Set<string>, warnings: string[]): Timetable {
+function assemble(sorted: PlanRef[], serviceDates: Map<string, Set<number>>, trips: Map<string, GtfsTrip>, dropped: Set<string>, warnings: string[]): Omit<Timetable, "poles" | "routes"> {
   for (const id of dropped) {
     trips.delete(id);
     warnings.push(`trip ${id} appears more than once; dropped`);
@@ -317,7 +432,9 @@ export function runsFrom(t: Timetable, trip: GtfsTrip, day: number): boolean {
   return (t.serviceLastDate.get(trip.serviceId) ?? -1) >= day;
 }
 
-const fmtDate = (n: number) => `${String(n).slice(0, 4)}-${String(n).slice(4, 6)}-${String(n).slice(6, 8)}`;
+const intToIso = (n: number) => `${String(n).slice(0, 4)}-${String(n).slice(4, 6)}-${String(n).slice(6, 8)}`;
+const isoToInt = (date: string) => Number(date.replaceAll("-", ""));
+const plusDays = (n: number, days: number) => isoToInt(addDays(intToIso(n), days));
 
 export interface Coverage {
   /** Lots with an active plan covering the date. */
@@ -330,15 +447,21 @@ export interface Coverage {
    * published no weekday trip for 21-31 Dec 2026, while UT5 switched to its school-holiday timetable.
    */
   lotsWithoutService: string[];
+  /** Only when false: some lot's timetable ended before the date and stands in for one not published yet. */
+  confirmed?: false;
 }
+
+/** Whether the trip's plan had ended by this service date, so that its times are not confirmed. */
+export const standsIn = (t: Timetable, trip: GtfsTrip, day: number): boolean =>
+  t.plans.some((p) => day > p.activeUntil && trip.serviceId.startsWith(`[${p.planId}][${p.agencyId}]`));
 
 /** Which lots have a timetable on `day`; 400 DATE_OUTSIDE_TIMETABLE when none does. */
 export function coverage(t: Timetable, day: number, allLots: string[]): Coverage {
-  const covering = t.plans.filter((p) => day >= p.activeFrom && day <= p.activeUntil);
-  const lots = covering.map((p) => ({ lot: p.lot, planId: p.planId, validFrom: fmtDate(p.activeFrom), validUntil: fmtDate(p.activeUntil) }));
+  const covering = t.plans.filter((p) => day >= p.activeFrom && day <= (p.standInUntil ?? p.activeUntil));
+  const lots = covering.map((p) => ({ lot: p.lot, planId: p.planId, validFrom: intToIso(p.activeFrom), validUntil: intToIso(p.activeUntil) }));
   if (lots.length === 0) {
-    throw badRequest("DATE_OUTSIDE_TIMETABLE", `No UNIR timetable is published for ${fmtDate(day)}.`, {
-      plans: t.plans.map((p) => ({ lot: p.lot, validFrom: fmtDate(p.activeFrom), validUntil: fmtDate(p.activeUntil) })),
+    throw badRequest("DATE_OUTSIDE_TIMETABLE", `No UNIR timetable is published for ${intToIso(day)}.`, {
+      plans: t.plans.map((p) => ({ lot: p.lot, validFrom: intToIso(p.activeFrom), validUntil: intToIso(p.activeUntil) })),
     });
   }
   const have = new Set(lots.map((l) => l.lot));
@@ -352,6 +475,7 @@ export function coverage(t: Timetable, day: number, allLots: string[]): Coverage
     lots,
     lotsWithoutTimetable: allLots.filter((l) => !have.has(l)).sort(cmpLineNumber),
     lotsWithoutService: [...have].filter((l) => !running.has(l)).sort(cmpLineNumber),
+    ...(covering.some((p) => day > p.activeUntil) ? { confirmed: false as const } : {}),
   };
 }
 
