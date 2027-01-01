@@ -156,7 +156,8 @@ export function createServer(api: ApiClient, options: ServerOptions = {}): McpSe
         "road, the live ETA, delay in minutes and vehicle. Rows without realtime are timetable only (the bus has no live data yet). Buses that " +
         "end their trip at this stop are not departures. timetable.lotsWithoutTimetable lists lots whose buses " +
         "are missing because they publish no timetable for the date, and timetable.lotsWithoutService lots whose timetable runs no trip " +
-        "on it (on a weekday, likely a gap in the published timetable: say so). Future dates give the timetable. " +
+        "on it (on a weekday, likely a gap in the published timetable: say so). In any answer, timetable.confirmed: false means the last timetable has " +
+        "ended and stands in for one not published yet: say the times are not confirmed. Future dates give the timetable. " +
         NOTICES_DESC,
       inputSchema: {
         stop: z.string().describe(STOP_DESC),

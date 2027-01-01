@@ -46,8 +46,8 @@ function date(input: string | undefined, now: number): string {
 export function createApp(deps: AppDeps = {}) {
   const hub = deps.hub ?? new HubClient();
   const now = deps.now ?? Date.now;
-  const network = new NetworkService(hub);
-  const gtfs = new GtfsStore(hub, async () => (await network.get()).lotByAgency);
+  const network: NetworkService = new NetworkService(hub, () => gtfs.get(), now);
+  const gtfs: GtfsStore = new GtfsStore(hub, () => network.lotByAgency(), now);
   const lines = new LineService(network, gtfs);
   const etas = new EtaStore(hub);
   const departures = new DepartureService(network, gtfs, etas);

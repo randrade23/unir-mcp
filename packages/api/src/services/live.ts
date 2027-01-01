@@ -3,7 +3,7 @@ import { AppError, badRequest, conflict, notFound } from "../lib/errors.js";
 import { cmp, cmpLineNumber } from "../lib/text.js";
 import { addDays, epochToLisbonIso, epochToLisbonTime, lisbonNow, lisbonToEpoch, serviceTimeToEpoch } from "../lib/time.js";
 import { dateToInt } from "./departures.js";
-import { type GtfsStore, type GtfsTrip, runsOn, type Timetable } from "./gtfs.js";
+import { type GtfsStore, type GtfsTrip, runsOn, standsIn, type Timetable } from "./gtfs.js";
 import { type NetworkIndex, resolveLineId } from "./network-index.js";
 import type { NetworkService } from "./network.js";
 import { type EtaSnapshot, etaKey, type EtaStore, qualifyVehicleId, TRIP_ID_RE, type VehicleStore } from "./realtime.js";
@@ -75,6 +75,8 @@ export interface TripDetail {
   direction: number;
   patternId: string;
   serviceDate: string;
+  /** Only when the trip's timetable had ended by then and stands in for one not published yet. */
+  timetable?: { confirmed: false };
   /** Whether live data applies to this run (today's service, or last night's still running). */
   live: boolean;
   realtimeError?: string;
@@ -193,6 +195,7 @@ export class LiveService {
       direction: trip.direction,
       patternId: trip.patternId,
       serviceDate,
+      ...(standsIn(t, trip, day) ? { timetable: { confirmed: false as const } } : {}),
       live,
       ...(realtimeError ? { realtimeError } : {}),
       vehicles,

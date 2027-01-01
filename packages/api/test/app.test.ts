@@ -222,7 +222,7 @@ describe("GET /stops/:stop/departures", () => {
     const { body } = await get(app, "/stops/prg:mar:30/departures");
     expect(body.timetable.lots.map((l: Json) => `${l.lot}:${l.planId}`)).toEqual(["UT1:PLAN1", "UT2:PLAN2"]);
     expect(body.timetable.lotsWithoutTimetable).toEqual(["UT3", "UT4", "UT5", "UT6"]);
-    const out = await get(app, "/stops/prg:mar:30/departures?date=2027-01-05");
+    const out = await get(app, "/stops/prg:mar:30/departures?date=2027-02-05");
     expect(out.status).toBe(400);
     expect(out.body.error.code).toBe("DATE_OUTSIDE_TIMETABLE");
   });
