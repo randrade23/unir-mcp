@@ -1,0 +1,29 @@
+{
+  "name": "@randrade23/unir-mcp",
+  "version": "0.1.0",
+  "description": "Unofficial unir-mcp server for public transport",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/randrade23/unir-mcp.git",
+    "directory": "npm"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "unir-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@hono/node-server": "^2.1.9",
+    "@hono/zod-validator": "^0.9.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "fflate": "^0.8.4",
+    "hono": "^4.13.19",
+    "zod": "^4.6.7"
+  }
+}
