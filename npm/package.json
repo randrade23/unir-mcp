@@ -1,5 +1,5 @@
 {
-  "name": "unir-mcp",
+  "name": "@randrade23/unir-mcp",
   "version": "0.1.0",
   "description": "Unofficial unir-mcp server for public transport",
   "type": "module",
